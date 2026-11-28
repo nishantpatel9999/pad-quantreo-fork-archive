@@ -2,7 +2,7 @@
 
 **Performance Atlas Dashboard** is a complete systematic trading research system. It covers the full path from a trading idea to a verified performance report: a research pipeline run by AI agents, a shared research vault, a Python backtesting and analysis library, a portfolio construction process, and an interactive offline reporting layer with independent verification.
 
-AI coding assistant: **OpenAI Codex, GPT-6 Luna**.
+AI coding assistant: **Kiro, Kiro Crew** (LLM: **Opus 5.5**).
 
 [Copy the AI agent prompt](#create-a-report-with-an-ai-agent) · [Try the synthetic demo](https://raw.githack.com/nishantpatel9999/performance-atlas-dashboard/main/examples/performance/report.html) · [Offline HTML](https://raw.githubusercontent.com/nishantpatel9999/performance-atlas-dashboard/main/examples/performance/report.html) · [Reporting guide](docs/performance.md) · [Portfolio sizing guide](docs/portfolio-sizing.md) · [Example input manifest](examples/performance/report.json)
 
