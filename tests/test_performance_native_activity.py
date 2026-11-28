@@ -31,7 +31,11 @@ class NativeActivityTests(unittest.TestCase):
         self.prices[101] = self.prices[100]
         self.folders = {}
         self.positions = {}
+        from lab import research_evidence as ev, trials
         self.engine_hash = runs.lab_sha()
+        self.enterContext(patch.object(ev, "engine_at", return_value=ev.engine_at(ROOT)))
+        self.enterContext(patch.object(trials, "ROOT", self.root))
+        self.enterContext(patch.object(trials, "FILE", self.root / "Trials.csv"))
         strategies = self.root / "strategies"
         strategies.mkdir()
         for name in self.names:
@@ -59,7 +63,14 @@ class NativeActivityTests(unittest.TestCase):
         result = backtest(targets, bars, cost_bp=0, freq=freq, end=times[-1])
         code = self.root / "strategies" / (runs.slug(name) + ".py")
         with patch.object(runs, "ROOT", self.root), patch.object(runs, "lab_sha", return_value=self.engine_hash):
-            folder, info = runs.save_run(name, period, "base", result, code_file=code)
+            from lab import research_evidence as ev
+            reserved = {"reservation": "synthetic-reader-fixture", "strategy": name, "variant": "base",
+                        "purpose": "final-test", "counts": False} if period == "test" else {}
+            token = ev.active.set(reserved)
+            try:
+                folder, info = runs.save_run(name, period, "base", result, code_file=code)
+            finally:
+                ev.active.reset(token)
         if period == "test":
             (folder.parent / "TEST_DONE").write_text(json.dumps({"variant": "base", "run": info["run_id"],
                                                                   "code_sha": info["code_sha"], "lab_sha": info["lab_sha"]}))

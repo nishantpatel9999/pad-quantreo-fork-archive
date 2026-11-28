@@ -27,6 +27,8 @@ Use project-relative or absolute paths. GitHub supplies only public release file
 - Give each portfolio a unique ID. Reuse a strategy ID when the source history and measurements are identical. Use a distinct ID for a strategy version with different sizing, equity, trades or costs. Link each portfolio to its exact member histories and evidence.
 - For a portfolio of futures strategies, state its funding model, capital step per contract and margin evidence, applying [the portfolio sizing guide](../../../docs/portfolio-sizing.md). Record the sizing inputs: dated margin source, per-contract drawdown and daily profit-and-loss variation. Label every deviation as a choice with its reason. A portfolio without sizing records is missing inputs; name what is missing and which results that affects.
 
+Follow the [research and portfolio acceptance guide](../../../docs/research-to-report.md) for native and imported histories. Record which evidence is available at each stage.
+
 ## Build and check
 
 For large reports, `python atlas_release.py --revision FULL_SHA batch STEPS.json` reuses one verified snapshot for all strategies and checks. The optional batch takes a local JSON array of argument lists. Each list starts with `"build"`, `"verify-calendar"` or `"evidence"`.

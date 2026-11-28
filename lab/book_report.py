@@ -54,6 +54,7 @@ import pandas as pd                                                   # noqa: E4
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from lab import portfolio_decisions as decisions
 from lab.portfolio import read_runs                                   # noqa: E402
 from lab.strategy_report import (results_dir, frontmatter, periods_of, list_runs, daily_of, luck_rows,  # noqa: E402
                                  nw_t_mean, style, tex_escape, read_text, m_, fpc, ff, table, PAL)
@@ -105,9 +106,9 @@ def boot_sr(x, idx):
 
 
 def metrics(s):
-    m = s.resample("ME").sum(); eq = s.cumsum(); q = np.quantile(s, 0.05)
+    m = s.resample("ME").sum(); q = np.quantile(s, 0.05)
     return {"ret": float(s.mean() * A), "vol": float(s.std() * math.sqrt(A)), "sr": sharpe(s),
-            "mdd": float((eq - eq.cummax()).min()), "worst": float(m.min()), "cvar": float(s[s <= q].mean()), "pos": float((m > 0).mean())}
+            "mdd": float(decisions.drawdowns(s)[0].min()), "worst": float(m.min()), "cvar": float(s[s <= q].mean()), "pos": float((m > 0).mean())}
 
 
 def scale(r):
@@ -129,15 +130,17 @@ def nw_multi(y, X, lags=3):
 def read_book(path):
     """Rows of the table Strategies, and the --strategy / --family lines of the table Returns of each strategy."""
     text = path.read_text(); fm = frontmatter(path)
-    rows, sec = [], None
+    rows, sec, headers = [], None, []
     for line in text.splitlines():
         h = re.match(r"^##\s+(.+?)\s*$", line)
         if h:
             sec = h.group(1).strip().lower(); continue
         if sec == "strategies" and line.startswith("|"):
             cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if cells and cells[0] == "Strategy":
+                headers = [c.lower() for c in cells]
             if cells and cells[0] not in ("Strategy", "") and not set(cells[0]) <= set("-: "):
-                rows.append({"name": cells[0], "family": cells[1] if len(cells) > 1 else "", "status": cells[2] if len(cells) > 2 else ""})
+                rows.append(decisions.legacy_row(cells, headers))
     files, fams = {}, {}
     for chunk in re.findall(r"`([^`]*--strategy[^`]*)`", text):
         tok = shlex.split(chunk); i = 0
@@ -151,7 +154,11 @@ def read_book(path):
                 fams[tok[i + 1]] = tok[i + 2]; i += 3
             else:
                 i += 1
-    return {"name": fm.get("name", "Book"), "rows": rows, "files": files, "families": fams}
+    decision_file = path.with_suffix(".decisions.json")
+    history = json.loads(decision_file.read_text()) if decision_file.exists() else []
+    if not isinstance(history, list) or len({r["name"] for r in rows}) != len(rows):
+        raise ValueError("expected distinct book members and a list of decisions")
+    return {"decisions": history, "name": fm.get("name", "Book"), "rows": rows, "files": files, "families": fams}
 
 
 def desk_series(name):
@@ -164,7 +171,8 @@ def desk_series(name):
     pick = lambda p: max([r for r in runs if r["period"] == p], key=lambda r: r["id"], default=None)
     chain = [pick("train"), pick("validation"), pick("train+validation")]
     if tested:
-        chain.append(next((r for r in allr if r["id"] == L.get("run")), pick("test")))
+        from lab.research_evidence import exact_test
+        chain.append(exact_test(L, allr, name))
     chain = [r for r in chain if r]
     if not chain:
         raise SystemExit(f"no run of variant {frozen!r} in {rdir}")
@@ -202,14 +210,15 @@ class Book:
         self.N, self.fam = N, fam
 
     def eq_weights(self, names):
-        f = pd.Series({n: self.fam[n] for n in names})
-        return pd.Series({n: 1 / f.nunique() / (f == f[n]).sum() for n in names})
+        return decisions.family_weights(names, self.fam)
+
+    def components(self, w):
+        return decisions.replay(self.N, w, window=VOL_WINDOW, cap=IDM_CAP, ratio=BOOK_VOL/STRAT_VOL)
 
     def run(self, w):
-        w = w[w > 0]; C = self.N[w.index].corr().to_numpy(); v = w.to_numpy()
-        idm = min(IDM_CAP, 1 / math.sqrt(v @ C @ v)) if len(w) > 1 else 1.0
-        k = idm * BOOK_VOL / STRAT_VOL
-        return self.N[w.index] @ w * k, w * k, float(idm)
+        parts, exposures, multiplier = self.components(w)
+        return parts.sum(axis=1), exposures, float(multiplier.iloc[-1])
+
 
 
 def shaded(ax, mask, color=RED):
@@ -222,16 +231,17 @@ def shaded(ax, mask, color=RED):
 
 
 # ------------------------------------------------------------------ compute
-def compute(cand, returns=None, family=None, book_file=BOOK_FILE):
+def compute(cand, returns=None, family=None, book_file=BOOK_FILE, identity="paper", as_of=None):
     B = read_book(book_file)
     out = WORK / slug(cand); out.mkdir(parents=True, exist_ok=True)
-    members = [r["name"] for r in B["rows"] if r["name"] != cand]
+    baseline, record = decisions.select_record(B, identity, as_of)
+    members = [n for n, value in baseline.items() if value > 0 and n != cand]
     if not members:
-        raise SystemExit("the book is empty: nothing to review against (book construction is another report)")
+        raise SystemExit("the selected portfolio has no invested incumbent. A Sharpe comparison requires an invested baseline.")
     nets, grosses, info, fam = {}, {}, {}, {}
     for r in B["rows"]:
         n = r["name"]
-        if n == cand:
+        if n not in members:
             continue
         if n in B["files"]:
             nets[n], grosses[n], inf = read_runs(B["files"][n]); info[n] = "; ".join(inf)
@@ -252,7 +262,7 @@ def compute(cand, returns=None, family=None, book_file=BOOK_FILE):
         status = fm.get("status", "")
         lk = luck_rows(cand, fam[cand], asset).get("family_asset") or {}
         try:
-            haircut = float(re.findall(r"-?\d+\.?\d*", str(lk.get("luck", "0")))[0])
+            haircut = max(0., float(re.findall(r"-?\d+\.?\d*", str(lk.get("luck", "0")))[0]))
         except (IndexError, ValueError):
             haircut = 0.0
     ALL = members + [cand]
@@ -261,13 +271,18 @@ def compute(cand, returns=None, family=None, book_file=BOOK_FILE):
     if len(N) < 250:
         raise SystemExit(f"only {len(N)} common days between the book and the candidate: not enough to judge")
     bk = Book(N, fam)
-    w0 = bk.eq_weights(members); wf = bk.eq_weights(ALL)
-    we = wf.copy(); we[cand] = wf[cand] / 2; we[members] = we[members] * (1 - we[cand]) / we[members].sum()
+    w0 = baseline.loc[members]
+    full_fraction = bk.eq_weights(ALL)[cand]
+    wf = decisions.admit(w0, cand, full_fraction)
+    we = decisions.admit(w0, cand, full_fraction / 2)
     B0, W0, I0 = bk.run(w0); BE, WE, IE = bk.run(we); BF, WF, IF = bk.run(wf)
     rng = np.random.default_rng(SEED); T = len(N); idx = boot_index(T, rng)
     S0 = boot_sr(B0, idx); SE = boot_sr(BE, idx); SF = boot_sr(BF, idx)
     R = {"window": [str(N.index[0].date()), str(N.index[-1].date())], "days": T, "book": B["name"], "candidate": cand,
          "date": date.today().isoformat(), "imported": imported, "status": status, "asset": asset, "members": members}
+    R["book"] += f" ({identity} risk budget scenario, {record.get('effectiveDate') or 'legacy undated weights'})"
+    R["decisionRecord"] = record
+    R["forwardBaseline"] = decisions.forward_evidence(N.index, B0, record)
     # composition
     R["comp"] = [{"name": n, "family": fam[n], "info": info[n], "sr": sharpe(N[n]), "w0": float(w0.get(n, 0)),
                   "we": float(we[n]), "wf": float(wf[n]), "cand": n == cand} for n in ALL]
@@ -288,11 +303,11 @@ def compute(cand, returns=None, family=None, book_file=BOOK_FILE):
     for lab, w in alts:
         b, _, i = bk.run(w); s = boot_sr(b, idx); eq = b.cumsum()
         R["alts"].append({"label": lab, "sr": sharpe(b), "idm": i, "beats": None if lab == "Current book" else float((s > S0).mean()),
-                          "mdd": float((eq - eq.cummax()).min()), "worst": float(b.resample("ME").sum().min())})
+                          "mdd": float(decisions.drawdowns(b)[0].min()), "worst": float(b.resample("ME").sum().min())})
     # weight curve
     curve = []
-    for c in np.arange(0.025, 0.401, 0.025):
-        w = w0 * (1 - c); w[cand] = c; b, _, _ = bk.run(w); d = boot_sr(b, idx) - S0
+    for c in sorted(set(np.arange(0.025, 0.401, 0.025)) | {we[cand], wf[cand]}):
+        w = decisions.admit(w0, cand, c); b, _, _ = bk.run(w); d = boot_sr(b, idx) - S0
         curve.append({"w": float(c), "sr": sharpe(b), "q": [float(v) for v in np.percentile(d, [5, 25, 50, 75, 95])], "share": float((d > 0).mean())})
     R["curve"] = curve; best = max(curve, key=lambda r: r["sr"]); R["curve_best"] = best
     # the rule
@@ -310,7 +325,7 @@ def compute(cand, returns=None, family=None, book_file=BOOK_FILE):
         share_after = float((boot_sr(BE[mask], ia) > boot_sr(B0[mask], ia)).mean())
     t_full = nw_t_mean(nets[cand].to_numpy())
     share_entry = float((SE > S0).mean()); decide = min([s for s in [share_entry, share_after] if s is not None])
-    money_ok = (not imported) and t_full >= 2 and status == "passed"
+    money_ok = (not imported) and t_full >= 2 and status == "passed" and fm.get("capital_eligible") in (True, "true", "yes")
     decision = ("enter at half weight" if decide >= 0.9 and money_ok else "paper" if decide >= 0.6 else "stays out")
     if decision == "enter at half weight" and not (money_ok and sharpe(cn) > corr * sharpe(B0)):
         decision = "paper"                            # money needs the full-sample t, a desk test and the marginal rule
@@ -332,8 +347,8 @@ def compute(cand, returns=None, family=None, book_file=BOOK_FILE):
     R["avg_pair"] = {"max": float(avgp.max()), "max_date": str(avgp.idxmax().date()), "min": float(avgp.min()), "last": float(avgp.dropna().iloc[-1])}
     rcs = []
     for t_ in N.index[ROLL_DAYS::7]:
-        S = N.loc[:t_].iloc[-ROLL_DAYS:][list(WE.index)].cov().to_numpy(); w = WE.to_numpy(); pv = w @ S @ w
-        rcs.append(pd.Series(w * (S @ w) / pv, index=WE.index, name=t_))
+        S = N.loc[:t_].iloc[-ROLL_DAYS:][list(WE.columns)].cov().to_numpy(); w = WE.loc[t_].to_numpy(); pv = w @ S @ w
+        rcs.append(pd.Series(w * (S @ w) / pv, index=WE.columns, name=t_))
     RC = pd.DataFrame(rcs)
     R["risk_share"] = {n: {"mean": float(RC[n].mean()), "min": float(RC[n].min()), "max": float(RC[n].max())} for n in ALL}
     # suspect days: a scaled daily return beyond 8 daily standard deviations
@@ -398,8 +413,8 @@ def compute(cand, returns=None, family=None, book_file=BOOK_FILE):
     ax.set_ylabel("Cumulative return (%)"); ax.legend(loc="upper left", fontsize=8); fig.savefig(out / "fig_fan.pdf"); plt.close(fig)
     fig, ax = plt.subplots(figsize=(7, 1.9))
     for s, c, lab in [(B0, GREY, "Current book"), (BE, BLUE, "With the candidate at entry weight")]:
-        eq = s.cumsum() * 100; ax.plot(eq - eq.cummax(), color=c, lw=1.0, label=lab)
-    eq = BE.cumsum() * 100; ax.fill_between(x, eq - eq.cummax(), 0, color=BLUE, alpha=0.12, lw=0)
+        eq = decisions.drawdowns(s)[0] * 100; ax.plot(eq, color=c, lw=1.0, label=lab)
+    eq = decisions.drawdowns(BE)[0] * 100; ax.fill_between(x, eq, 0, color=BLUE, alpha=0.12, lw=0)
     ax.set_ylabel("Drawdown (%)"); ax.legend(loc="lower left", fontsize=8); fig.savefig(out / "fig_dd.pdf"); plt.close(fig)
     fig, ax = plt.subplots(figsize=(7, 2.6)); shaded(ax, avgp > avgp.quantile(0.9))
     for n in ALL:
@@ -613,7 +628,7 @@ def passed_strategies():
     return out
 
 
-def construct_compute(name, strategies=None, imports=()):
+def construct_compute(name, strategies=None, imports=(), freeze_date=None):
     out = WORK_C / slug(name); out.mkdir(parents=True, exist_ok=True)
     names = list(strategies or []) or ([] if imports else passed_strategies())
     nets, fam, info = {}, {}, {}
@@ -627,7 +642,7 @@ def construct_compute(name, strategies=None, imports=()):
         except (IndexError, ValueError):
             hc = 0.0
         fam[n] = fm.get("family", n)
-        info[n] = {"family": fam[n], "asset": fm.get("asset", ""), "status": fm.get("status", ""), "haircut": hc, "imported": False,
+        info[n] = {"family": fam[n], "asset": fm.get("asset", ""), "status": fm.get("status", ""), "capital_eligible": fm.get("capital_eligible") in (True, "true", "yes"), "haircut": hc, "imported": False,
                    "unseen_from": ci["test_start"], "t_full": nw_t_mean(nets[n].to_numpy()), "source": "runs " + ", ".join(ci["runs"])}
     for n, f, fa in imports:
         nets[n], _, inf = read_runs([f]); fam[n] = fa; names.append(n)
@@ -638,6 +653,15 @@ def construct_compute(name, strategies=None, imports=()):
     N = pd.DataFrame({n: scale(nets[n]) for n in names}).dropna()
     if len(N) < 250:
         raise SystemExit(f"only {len(N)} common days: not enough to build a book")
+    full_history = N
+    if freeze_date:
+        cutoff = date.fromisoformat(freeze_date)
+        N = full_history.loc[[t.date() <= cutoff for t in full_history.index]]
+        if len(N) < 250:
+            raise ValueError("portfolio selection requires 250 common observations through the freeze date")
+        for member in names:
+            net = nets[member]
+            info[member]["t_full"] = nw_t_mean(net.loc[[t.date() <= cutoff for t in net.index]].to_numpy())
     bk = Book(N, fam); w = bk.eq_weights(names); BK, W, IDM = bk.run(w)
     rng = np.random.default_rng(SEED); idx = boot_index(len(N), rng); SB = boot_sr(BK, idx)
     alone = {n: N[n] * BOOK_VOL / STRAT_VOL for n in names}
@@ -655,7 +679,7 @@ def construct_compute(name, strategies=None, imports=()):
     for n in names:
         rest = [m for m in names if m != n]; b, _, i = bk.run(bk.eq_weights(rest)); eq = b.cumsum()
         R["loo"][n] = {"sr": sharpe(b), "idm": i, "drop_hurts": float((SB > boot_sr(b, idx)).mean()) if len(rest) else None,
-                       "mdd": float((eq - eq.cummax()).min()), "worst": float(b.resample("ME").sum().min())}
+                       "mdd": float(decisions.drawdowns(b)[0].min()), "worst": float(b.resample("ME").sum().min())}
     # out of sample: from the day every strategy is in its sealed test
     starts = [info[n]["unseen_from"] for n in names if info[n]["unseen_from"]]
     R["oos"] = None
@@ -669,7 +693,7 @@ def construct_compute(name, strategies=None, imports=()):
     for n in names:
         s = info[n]
         s["earns_place"] = n in keep
-        s["money_ok"] = (not s["imported"]) and s["status"] == "passed" and s["t_full"] >= 2 and s["sr_after_luck"] > 0
+        s["money_ok"] = (not s["imported"]) and s.get("capital_eligible", False) and s["status"] == "passed" and s["t_full"] >= 2 and s["sr_after_luck"] > 0
         s["proposed"] = ("in the book, money allowed" if s["money_ok"] else "in the book, paper") if n in keep else "out, in the library"
     prop = {"members": keep}
     if len(keep) >= 2:
@@ -680,6 +704,15 @@ def construct_compute(name, strategies=None, imports=()):
         prop["decision"] = (f"{' and '.join(keep)}, " + ("money allowed" if prop["status"] == "money" else "on paper"))
     else:
         prop["decision"] = "no book: fewer than two strategies earn their place"
+    effective = freeze_date or str(N.index[-1].date())
+    chosen = bk.eq_weights(keep) if len(keep) >= 2 else pd.Series(dtype=float)
+    frozen = {"identity": "proposed", "effectiveDate": effective, "riskWeights": chosen.to_dict(),
+              "selectionThrough": str(N.index[-1].date()), "source": "historical removal study"}
+    prop["record"] = frozen
+    prop["forward"] = {"observations": 0, "reason": "No portfolio was selected"}
+    if not chosen.empty:
+        subsequent, _, _ = Book(full_history, fam).run(chosen)
+        prop["forward"] = decisions.forward_evidence(full_history.index, subsequent, frozen)
     R["proposal"] = prop
     # diversification
     C = N.corr(); R["corr"] = {a: {b_: float(C.loc[a, b_]) for b_ in names} for a in names}
@@ -692,7 +725,7 @@ def construct_compute(name, strategies=None, imports=()):
     R["avg_pair"] = {"max": float(avgp.max()), "max_date": str(avgp.idxmax().date()), "min": float(avgp.min()), "last": float(avgp.dropna().iloc[-1])}
     rcs = []
     for t_ in N.index[ROLL_DAYS::7]:
-        S = N.loc[:t_].iloc[-ROLL_DAYS:][names].cov().to_numpy(); v = W[names].to_numpy(); pv = v @ S @ v
+        S = N.loc[:t_].iloc[-ROLL_DAYS:][names].cov().to_numpy(); v = W.loc[t_, names].to_numpy(); pv = v @ S @ v
         rcs.append(pd.Series(v * (S @ v) / pv, index=names, name=t_))
     RC = pd.DataFrame(rcs)
     R["risk_share"] = {n: {"mean": float(RC[n].mean()), "min": float(RC[n].min()), "max": float(RC[n].max())} for n in names}
@@ -736,7 +769,7 @@ def construct_compute(name, strategies=None, imports=()):
         ax.plot(alone[n].cumsum() * 100, color=col[n], lw=0.9, label=f"{n} alone")
     if R["oos"]:
         ax.axvline(pd.Timestamp(R["oos"]["from"]), color="#555", lw=0.6, ls=":")
-        ax.text(pd.Timestamp(R["oos"]["from"]), 1.02, "all out of sample", transform=ax.get_xaxis_transform(), fontsize=8, color="#444")
+        ax.text(pd.Timestamp(R["oos"]["from"]), 1.02, "All member holdouts begin", transform=ax.get_xaxis_transform(), fontsize=8, color="#444")
     ax.axhline(0, color="#999", lw=0.5); ax.set_ylabel("Cumulative return (%)"); ax.legend(loc="upper left", fontsize=7.5, ncol=2)
     fig_.savefig(out / "fig_book.pdf"); plt.close(fig_)
     fig_, ax = plt.subplots(figsize=(7, 2.1))
@@ -748,8 +781,8 @@ def construct_compute(name, strategies=None, imports=()):
     ax.grid(axis="y", visible=False); ax.legend(loc="upper right", fontsize=7.5); fig_.savefig(out / "fig_dist.pdf"); plt.close(fig_)
     fig_, ax = plt.subplots(figsize=(7, 2.0))
     for n in names:
-        e = alone[n].cumsum() * 100; ax.plot(e - e.cummax(), color=col[n], lw=0.8, label=f"{n} alone")
-    e = BK.cumsum() * 100; ax.fill_between(x, e - e.cummax(), 0, color=BLUE, alpha=0.18, lw=0); ax.plot(e - e.cummax(), color=BLUE, lw=1.3, label="Book")
+        e = decisions.drawdowns(alone[n])[0] * 100; ax.plot(e, color=col[n], lw=0.8, label=f"{n} alone")
+    e = decisions.drawdowns(BK)[0] * 100; ax.fill_between(x, e, 0, color=BLUE, alpha=0.18, lw=0); ax.plot(e, color=BLUE, lw=1.3, label="Book")
     ax.set_ylabel("Drawdown (%)"); ax.legend(loc="lower left", fontsize=7, ncol=2); fig_.savefig(out / "fig_dd.pdf"); plt.close(fig_)
     fig_, ax = plt.subplots(figsize=(7, 2.5)); shaded(ax, avgp > avgp.quantile(0.9))
     for n in names:
@@ -789,8 +822,12 @@ def construct_md(R):
                  f"risk weight {pc(s['w'])}, unseen from {s['unseen_from'] or 'n/a (imported)'}; book beats it alone in {pc(s['book_beats_alone'], 0)}")
     L += ["", "## Book (sample, 5th to 95th percentile)"] + [f"- {k}: {B['s'][k]:.3f} ({B['lo'][k]:.3f} to {B['hi'][k]:.3f})" for k in B["s"]]
     L += [f"- Sharpe above zero in {pc(B['p_sr_pos'], 1)} of histories; average Sharpe of the strategies alone {B['sr_alone_avg']:.2f}; IDM {B['idm']:.2f}"]
+    forward = R["proposal"]["forward"]
+    L.append(f"- Frozen proposal effective {R['proposal']['record']['effectiveDate']}. Subsequent observations: {forward['observations']}. "
+             + (f"Forward net P&L: {forward['netPnlFractionOfOpeningCapital']:.2%} of initial capital."
+                if forward["observations"] else forward["reason"]))
     o = R["oos"]
-    L += ["", "## Out of sample (every strategy in its sealed test)"]
+    L += ["", "## Individual strategy holdouts (descriptive portfolio result)"]
     if o:
         L.append(f"- from {o['from']} ({o['days']} days): book Sharpe {o['book']['sr']:.2f}, max DD {pc(o['book']['mdd'])}; before that {o['before_sr']:.2f}" if o["before_sr"] is not None
                  else f"- from {o['from']} ({o['days']} days): book Sharpe {o['book']['sr']:.2f}, max DD {pc(o['book']['mdd'])}")
@@ -855,12 +892,20 @@ def construct_build(name):
     t_perf = table(r" & Sample & 90\,\% range", [[l, fmt(B["s"][k], d), fmt(B["lo"][k], d) + " to " + fmt(B["hi"][k], d)] for l, k, d in rows],
                    rf"The book, net, {R['window'][0]} to {R['window'][1]}, at its 10\,\% target (IDM {ff(B['idm'])}). Range: 5th to 95th percentile "
                    r"of a stationary block bootstrap (blocks of 20 days, 2\,000 paths).", "tab:perf", "lrr")
+    frozen = P.get("record", {})
+    subsequent = P.get("forward", {})
+    t_forward = ""
+    if frozen:
+        forward_text = (f"Forward net P&L {subsequent['netPnlFractionOfOpeningCapital']:.2%} of initial capital "
+                        f"over {subsequent['observations']} observations." if subsequent.get("observations")
+                        else subsequent.get("reason", "No subsequent observations"))
+        t_forward = tex_escape(f"Proposed portfolio frozen {frozen['effectiveDate']}. " + forward_text)
     t_oos = ""
     if R["oos"]:
         o = R["oos"]
         t_oos = table(r" & Book & " + " & ".join(hd(n) for n in names),
                       [["Sharpe, every strategy unseen", ff(o["book"]["sr"])] + [ff(o["alone"][n]) for n in names]],
-                      rf"Out of sample: from {o['from']}, when every strategy is in its sealed test ({o['days']} days).", "tab:oos", "l" + "r" * (len(names) + 1), r"\small")
+                      rf"Individual strategy holdouts from {o['from']}, when every strategy is in its sealed test ({o['days']} days).", "tab:oos", "l" + "r" * (len(names) + 1), r"\small")
     loo = [["All strategies", ff(B["s"]["sr"]), ff(B["idm"]), "", fpc(B["s"]["mdd"]), fpc(B["s"]["worst"]), ""]]
     loo += [["Without " + nm(n), ff(l["sr"]), ff(l["idm"]), fpc(l["drop_hurts"], 0), fpc(l["mdd"]), fpc(l["worst"]), fpc(S[n]["book_beats_alone"], 0)] for n, l in R["loo"].items()]
     t_loo = table(r"Book & Sharpe & IDM & Drop hurts & Max DD & Worst month & Beats alone", loo,
@@ -915,7 +960,7 @@ def construct_build(name):
     body = (sec("The strategies", "strategies", t_str) + sec("The book against its strategies", "performance", t_perf, F["book"], F["dist"], F["dd"], t_oos)
             + sec("Does each strategy earn its place?", "place", t_loo) + sec("Diversification over time", "diversification", F["roll"], F["risk"])
             + (sec("Hidden exposures", "exposures", t_reg, F["mkt"]) if R["reg"] else "")
-            + (sec("Stress episodes", "stress", t_eps) if R["episodes"] else "") + sec("Proposed book", "decision", t_dec)
+            + (sec("Stress episodes", "stress", t_eps) if R["episodes"] else "") + sec("Proposed book", "decision", t_dec, t_forward)
             + sec("What the book needs", "needs") + sec("Limits", "limits")
             + r"\appendix" "\n" r"\section{Returns by year}" "\n" + t_year + "\n" r"\section{Correlation matrix}" "\n" + F["corr"] + "\n"
             + r"\section{Sources}\label{app:src}" "\n" + t_src + "\n")
@@ -947,11 +992,18 @@ if __name__ == "__main__":
                            "or an object with sessionDates and periodsPerYear")
     ap.add_argument("--returns", help="review: returns file of a candidate made outside the desk (date, net[, gross])")
     ap.add_argument("--family", help="review: family of that candidate")
+    ap.add_argument("--identity", choices=["candidate", "proposed", "paper", "funded"])
+    ap.add_argument("--freeze-date", help="construct compute: last date eligible for historical selection")
+    ap.add_argument("--as-of", help="Select a frozen book decision as of YYYY-MM-DD")
     ap.add_argument("--book", default=str(BOOK_FILE), help="review: the book file")
     ap.add_argument("--strategy", action="append", default=[], help="construct: a desk strategy to include (repeat); default: every passed strategy with an opened test")
     ap.add_argument("--import", dest="imports", nargs=3, action="append", default=[], metavar=("NAME", "FILE", "FAMILY"),
                     help="construct: a strategy made outside the desk, from its returns file (paper at most)")
     a = ap.parse_args()
+    if a.freeze_date and (a.kind, a.step) != ("construct", "compute"):
+        ap.error("--freeze-date requires construct compute")
+    if (a.identity or a.as_of) and (a.kind, a.step) not in (("review","compute"),("construct","html")):
+        ap.error("--identity and --as-of require review compute or construct html")
     if a.activity is not None and (a.kind, a.step) != ("construct", "html"):
         ap.error("--activity requires construct html")
     if a.step == "html":
@@ -961,11 +1013,12 @@ if __name__ == "__main__":
         try:
             report = book_bundle(a.name, a.strategy, a.imports, currency=a.currency,
                                  opening_date=a.opening_date, opening_capital=a.opening_capital,
+                                 identity=a.identity, book_file=Path(a.book), as_of=a.as_of,
                                  calendar=a.calendar, session_dates=a.session_dates, activity=a.activity, output=a.output)
             print(render_native(report, a.output, imports=a.imports, session_dates=a.session_dates))
         except (ValueError, OSError) as exc:
             ap.error(str(exc))
     elif a.kind == "review":
-        compute(a.name, a.returns, a.family, Path(a.book)) if a.step == "compute" else build(a.name)
+        compute(a.name, a.returns, a.family, Path(a.book), a.identity or "paper", a.as_of) if a.step == "compute" else build(a.name)
     else:
-        construct_compute(a.name, a.strategy, a.imports) if a.step == "compute" else construct_build(a.name)
+        construct_compute(a.name, a.strategy, a.imports, a.freeze_date) if a.step == "compute" else construct_build(a.name)

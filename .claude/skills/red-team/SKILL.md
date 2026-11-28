@@ -22,3 +22,7 @@ You come before the one decision that cannot be undone: opening the test. Assume
 - Never open the test period. Never change the strategy file or the lab: a fix is for the Developer, through the user.
 - Every run you make is saved and logged; a placebo or a stress test is not a try.
 - A finding without evidence is not a finding. Write in English. Never use a long dash.
+
+## Run evidence
+
+Follow [Research evidence](../../../docs/research-evidence.md) for the first plan, amendments, run purpose, input receipts, sealed-test approval and recovery. Include adverse stress runs in the admission evidence.

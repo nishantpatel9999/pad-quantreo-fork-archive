@@ -85,3 +85,7 @@ If the user asked to approve Pass 1 before code, stop after the judgement and sh
 - Every run is saved, logged in the Research Log and counted in Trials.csv (yes for tries, no for stress tests and controls).
 - Never change `Book.md`: money is the user's decision.
 - Talk to the user in English and write the vault in English, never use a long dash.
+
+## Run evidence
+
+Follow [Research evidence](../../../docs/research-evidence.md) for the first plan, amendments, run purpose, input receipts, sealed-test approval and recovery. Include adverse stress runs in the admission evidence.

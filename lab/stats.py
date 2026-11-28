@@ -14,14 +14,16 @@ def summary(result, ppy=365):
     gross = d["price"] + d["funding"]
     net = d["total"]
     sharpe = lambda r: float(r.mean() / r.std() * np.sqrt(ppy)) if r.std() > 0 else float("nan")
-    eq = net.cumsum()
+    from lab.portfolio_decisions import drawdowns
+    relative_dd, opening_dd = drawdowns(net)
     traded = float(d["traded"].sum())
     return {
         "start": str(d.index.min().date()), "end": str(d.index.max().date()), "years": round(years, 2),
         "gross_sharpe": round(sharpe(gross), 3), "net_sharpe": round(sharpe(net), 3),
         "net_t_stat": round(float(net.mean() / net.std() * np.sqrt(len(net))), 2) if net.std() > 0 else None,
         "net_vol_pct": round(float(net.std() * np.sqrt(ppy) * 100), 2),
-        "max_drawdown_pct": round(float((eq - eq.cummax()).min() * 100), 2),
+        "max_drawdown_pct": round(float(relative_dd.min() * 100), 2),
+        "max_drawdown_opening_capital_pct": round(float(opening_dd.min() * 100), 2),
         "pnl_price_pct": round(float(d["price"].sum() * 100), 2), "pnl_funding_pct": round(float(d["funding"].sum() * 100), 2),
         "pnl_cost_pct": round(float(d["cost"].sum() * 100), 2), "pnl_liquidation_pct": round(float(d["liquidation"].sum() * 100), 2),
         "funding_share_of_gross": round(float(d["funding"].sum() / gross.sum()), 3) if gross.sum() > 0 else None,

@@ -24,7 +24,10 @@ its own tries, so every earlier try on the same data raises its bar by what it w
 Budget: at most TRY_BUDGET tries per family and asset (one data set). Past it, the luck line of that group keeps
 rising and a pass means less: the desk stops trying in that group and looks for new data instead.
 """
-import argparse, csv, json, math, re
+import argparse, csv, io, json, math, re, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from lab import research_evidence as evidence
 from datetime import date
 from pathlib import Path
 from statistics import NormalDist
@@ -36,7 +39,7 @@ ROOT = Path(__file__).resolve().parent.parent
 FILE = ROOT / "vault" / "3 Research Log" / "_desk" / "Trials.csv"
 SUMMARY = ROOT / "vault" / "3 Research Log" / "_desk" / "Trials summary.md"
 COLS = ["date", "strategy", "family", "asset", "horizon", "universe", "period", "variant", "gross_sharpe", "net_sharpe",
-        "years", "counts", "why", "run"]
+        "years", "counts", "why", "run", "purpose"]
 EULER = 0.5772156649
 TRY_BUDGET = 10                                                        # tries per family and asset
 
@@ -45,7 +48,7 @@ def luck_line(n, years):
     if n <= 1:
         return 0.0
     z = NormalDist().inv_cdf
-    return math.sqrt(1 / years) * ((1 - EULER) * z(1 - 1 / n) + EULER * z(1 - 1 / (n * math.e)))
+    return max(0.0, ((1 - EULER) * z(1 - 1 / n) + EULER * z(1 - 1 / (n * math.e))) / math.sqrt(years))
 
 
 def frontmatter(sheet):
@@ -64,22 +67,49 @@ def frontmatter(sheet):
     return out
 
 
-def add(a):
-    run = ROOT / a.run if not Path(a.run).is_absolute() else Path(a.run)
+def register(run, sheet=None, counts=None, why=None, purpose=None):
+    run = Path(run).resolve()
     s = json.loads((run / "summary.json").read_text())
-    fm = frontmatter(ROOT / a.sheet)
-    row = {"date": str(date.today()), "strategy": s["strategy"], "family": fm.get("family", ""), "asset": fm.get("asset", ""),
-           "horizon": fm.get("horizon", ""), "universe": fm.get("universe", ""), "period": s["period"], "variant": s["variant"],
-           "gross_sharpe": s["gross_sharpe"], "net_sharpe": s["net_sharpe"], "years": s["years"], "counts": a.counts,
-           "why": a.why, "run": str(run.relative_to(ROOT))}
-    new = not FILE.exists()
-    FILE.parent.mkdir(parents=True, exist_ok=True)
-    with FILE.open("a", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=COLS)
-        if new:
-            w.writeheader()
-        w.writerow(row)
-    print(f"Added: {row['strategy']} · {row['period']} · {row['variant']} · counts {row['counts']}")
+    receipt_path = run / "receipt.json"
+    receipt = json.loads(receipt_path.read_text()) if receipt_path.exists() else {}
+    if sheet is None:
+        sheets = [p for p in (ROOT / "vault" / "2 Strategies").glob("*/*/*.md")
+                  if p.stem == p.parent.name == s["strategy"]]
+        sheet = sheets[0] if len(sheets) == 1 else None
+    fm = frontmatter(sheet) if sheet else {}
+    key = str(run.relative_to(ROOT.resolve()))
+    with evidence.guard(FILE.with_suffix(".lock")):
+        rows = list(csv.DictReader(FILE.read_text().splitlines(keepends=True))) if FILE.exists() else []
+        prior = next((row for row in rows if row["run"] == key), None)
+        if prior and counts is None and why is None and purpose is None:
+            return
+        row = dict(prior or {})
+        row.update(date=row.get("date") or str(date.today()), strategy=s["strategy"], period=s["period"],
+                   variant=s["variant"], run=key, years=s["years"], net_sharpe=s["net_sharpe"],
+                   gross_sharpe=s["gross_sharpe"])
+        for field in ("family", "asset", "horizon", "universe"):
+            row[field] = fm.get(field) or row.get(field, "")
+        row["counts"] = counts or row.get("counts") or ("yes" if receipt.get("counts") else "no")
+        row["why"] = why or row.get("why") or "Recorded on save"
+        row["purpose"] = purpose or row.get("purpose") or receipt.get("purpose", "legacy")
+        if prior:
+            rows[rows.index(prior)] = row
+        else:
+            rows.append(row)
+        buf = io.StringIO(newline="")
+        writer = csv.DictWriter(buf, fieldnames=COLS)
+        writer.writeheader()
+        writer.writerows(rows)
+        evidence.atomic(FILE, buf.getvalue().encode())
+
+
+def add(a):
+    register(ROOT / a.run, ROOT / a.sheet, a.counts, a.why, a.purpose)
+
+
+def sync(_):
+    for receipt in sorted((ROOT / "results").glob("*/*/receipt.json")):
+        register(receipt.parent)
 
 
 def returns(run):
@@ -140,9 +170,11 @@ def main():
     p.add_argument("--sheet", required=True)
     p.add_argument("--counts", choices=["yes", "no"], required=True)
     p.add_argument("--why", default="")
+    p.add_argument("--purpose", choices=sorted(evidence.PURPOSES))
+    sub.add_parser("sync", help="register saved receipts missing from the ledger")
     sub.add_parser("report")
     a = ap.parse_args()
-    {"add": add, "report": report}[a.cmd](a)
+    {"add": add, "report": report, "sync": sync}[a.cmd](a)
 
 
 if __name__ == "__main__":

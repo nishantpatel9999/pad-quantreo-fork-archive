@@ -61,7 +61,7 @@ class ReportBrowserTests(unittest.TestCase):
         page.locator('[data-range="1Y"]').click()
         self.assertEqual(page.locator('[data-range="1Y"]').get_attribute("aria-pressed"), "true")
         with page.expect_download() as result:
-            page.get_by_role("button", name="Export data").click()
+            page.locator("#export").click()
         self.assertTrue(result.value.suggested_filename.endswith(".csv"))
 
     def test_filter_opens_a_strategy_from_the_comparison_scorecard(self):
@@ -79,7 +79,7 @@ class ReportBrowserTests(unittest.TestCase):
         page.locator('[data-view="explorer"]').click()
         self.assertEqual(page.locator("#explorer-chart-returns svg").count(), 1)
         with page.expect_download() as result:
-            page.get_by_role("button", name="Export data").click()
+            page.locator("#export").click()
         with Path(result.value.path()).open(newline="") as file:
             reader = csv.DictReader(file)
             self.assertEqual(reader.fieldnames, ["measure_id", "measure", "timestamp_utc", "value", "unit", "window_months"])

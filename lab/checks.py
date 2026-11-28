@@ -45,3 +45,27 @@ def delay_test(weights, days_late=1):
     w = weights.copy()
     w.index = pd.DatetimeIndex(w.index) + pd.Timedelta(days=days_late)
     return w
+
+
+def execution_stress(weights, bars, funding=None, *, capital_usd, participation,
+                     cost_bp=10, **kwargs):
+    """Run comparable unsealed scenarios. Volume must be in account USD."""
+    from lab.backtest import backtest
+    rows = []
+    scenarios = [
+        ("next_close", capital_usd, 1),
+        ("double_cost", capital_usd, 2),
+        ("ten_times_capital", capital_usd * 10, 1),
+    ]
+    for label, capital, multiple in scenarios:
+        settings = dict(kwargs)
+        if "side_cost_bp" in settings:
+            settings["side_cost_bp"] = tuple(x * multiple for x in settings["side_cost_bp"])
+        if "hedge_cost_bp" in settings:
+            settings["hedge_cost_bp"] = {k: v * multiple for k, v in settings["hedge_cost_bp"].items()}
+        if "liquidation_cost_bp" in settings:
+            settings["liquidation_cost_bp"] *= multiple
+        result = backtest(weights, bars, funding, execution="next_close", cost_bp=cost_bp * multiple,
+                          capital_usd=capital, participation=participation, **settings)
+        rows.append((label, result))
+    return rows

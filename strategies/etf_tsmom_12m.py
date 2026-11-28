@@ -162,14 +162,14 @@ def build_weights(bars, cash, days, variant="base"):
 
 
 # ---------------------------------------------------------------- engine, costs by tier, borrow
-def tiered_backtest(w, bars, cash, end, borrow_rate=BORROW, cost_mult=1.0):
+def tiered_backtest(w, bars, cash, end, borrow_rate=BORROW, cost_mult=1.0, execution="legacy"):
     cols = [c for c in w.columns if (w[c] != 0).any()]
     tier = {c: (LIQUID_BP if c in LIQUID else OTHER_BP) * cost_mult for c in cols}
     parts, traded = [], {}
     for bp in sorted(set(tier.values())):
         g = [c for c in cols if tier[c] == bp]
         fund = cash_prints(cash, g, w.index.min(), end)
-        parts.append(backtest(w[g], bars, fund, cost_bp=bp, band=0.0, leverage=None, end=end))
+        parts.append(backtest(w[g], bars, fund, cost_bp=bp, band=0.0, leverage=None, end=end, execution=execution))
         traded[f"{bp:g}bp"] = float(parts[-1].daily["traded"].sum())
     assert all(p.daily.index.equals(parts[0].daily.index) for p in parts)
     daily = sum(p.daily for p in parts)
@@ -185,6 +185,8 @@ def tiered_backtest(w, bars, cash, end, borrow_rate=BORROW, cost_mult=1.0):
     by_name = pd.concat([p.by_name for p in parts])
     by_name["cost"] = by_name["cost"] - borrow.sum().reindex(by_name.index)
     notes = dict(parts[0].notes); notes["cost_bp"] = {"liquid": LIQUID_BP * cost_mult, "others": OTHER_BP * cost_mult}
+    for key in ("missed_unquoted_orders", "stale_held_symbol_bars", "held_bars_without_funding_evidence"):
+        notes[key] = sum(p.notes[key] for p in parts)
     res = Result(daily=daily, positions=pos, trades=trades, liquidations=pd.concat([p.liquidations for p in parts], ignore_index=True),
                  by_name=by_name, notes=notes)
     return res, tier, traded, float(borrow.sum().sum())
@@ -193,14 +195,16 @@ def tiered_backtest(w, bars, cash, end, borrow_rate=BORROW, cost_mult=1.0):
 PERIODS = {"train": TRAIN, "validation": VALIDATION, "train+validation": (TRAIN[0], VALIDATION[1])}
 
 
-def monthly_net(result):
+def monthly_net(result, merge_entry=True):
     d = result.daily.loc[result.trades.index.min():, "total"]
     m = d.groupby(d.index.to_period("M")).sum()
+    if not merge_entry or len(m) < 2:
+        return m
     m.iloc[1] += m.iloc[0]                       # the entry cost of the first trade day goes to the first scored month
     return m.iloc[1:]
 
 
-def run(period, variant="base", cost_bp=None, delay=0, open_test=False, borrow_rate=BORROW, cost_mult=1.0):
+def run(period, variant="base", cost_bp=None, delay=0, open_test=False, borrow_rate=BORROW, cost_mult=1.0, execution="legacy"):
     """One run of the frozen configuration. cost_bp must stay None: costs are the tiers of 1.5."""
     assert cost_bp is None, "costs are per tier (1.5); a stress is a validation-phase decision"
     if period == "test":
@@ -214,15 +218,20 @@ def run(period, variant="base", cost_bp=None, delay=0, open_test=False, borrow_r
     end_ts = pd.Timestamp(end) if end else price_days.max()
     days = rebalance_days(price_days, start, end_ts)
     w = build_weights(bars, cash, days, variant)
+    if delay < 0:
+        raise ValueError("Fill delay must be nonnegative")
     if delay:
         # 1.5b delay stress: signal at close d, trade at the next trading close. lab delay_test shifts calendar days
         # (weekend dates, run 103909 turnover 14), so the shift is on the price calendar here.
         pos = price_days.searchsorted(w.index) + delay
-        w = w.set_axis(price_days[np.minimum(pos, len(price_days) - 1)])
-    res, tier, traded, borrow = tiered_backtest(w, bars, cash, end_ts, borrow_rate, cost_mult)
-    m = monthly_net(res)
+        within = pos < len(price_days)
+        w = w.loc[within].set_axis(price_days[pos[within]])
+    res, tier, traded, borrow = tiered_backtest(w, bars, cash, end_ts, borrow_rate, cost_mult, execution)
+    m = monthly_net(res, merge_entry=execution == "legacy")
     names = w.notna().sum(axis=1)
     name = variant + (f"-delay{delay}" if delay else "") + (f"-borrow{borrow_rate*1e4:g}bp" if borrow_rate != BORROW else "") + (f"-costx{cost_mult:g}" if cost_mult != 1 else "")
+    if execution != "legacy":
+        name += "-" + execution
     years = len(res.daily.loc[res.trades.index.min():]) / 365
     params = {"tiers_bp": tier, "turnover_per_year_by_tier": {k: round(v / years, 2) for k, v in traded.items()},
               "borrow_cost_pct": round(borrow * 100, 3), "borrow_rate": borrow_rate, "cost_mult": cost_mult, "vol_target": VOL_TARGET, "gross_cap": GROSS_CAP,
@@ -231,7 +240,9 @@ def run(period, variant="base", cost_bp=None, delay=0, open_test=False, borrow_r
               "names_min": int(names.min()), "names_max": int(names.max()),
               "gross_mean": round(float(w.abs().sum(axis=1).mean()), 3), "gross_max": round(float(w.abs().sum(axis=1).max()), 3),
               "cap_binding": int((w.abs().sum(axis=1) > GROSS_CAP - 1e-9).sum())}
-    folder, s = save_run(NAME, period, name, res, params=params, code_file=__file__)
+    stress = execution != "legacy" or delay != 0 or cost_mult != 1 or borrow_rate != BORROW
+    evidence = {"purpose": "stress", "counts": False} if stress and period != "test" else {}
+    folder, s = save_run(NAME, period, name, res, params=params, code_file=__file__, **evidence)
     m.rename("net").to_frame().to_parquet(folder / "monthly.parquet")
     w.to_parquet(folder / "weights.parquet")
     return folder, s, params
@@ -276,6 +287,8 @@ def main():
     ap.add_argument("--period", choices=list(PERIODS), default="train")
     ap.add_argument("--variant", choices=VARIANTS, default="base")
     ap.add_argument("--check-lookahead", action="store_true", help="truncation test only, no run")
+    ap.add_argument("--execution", choices=["legacy", "next_close"], default="legacy",
+                    help="Use next_close to stress the frozen month-end signal")
     ap.add_argument("--delay", type=int, default=0, help="control, validation phase")
     ap.add_argument("--cost-mult", type=float, default=1.0, help="stress, 1.9: costs 2x")
     ap.add_argument("--borrow", type=float, default=BORROW, help="stress, 1.9: borrow 1% = 0.01")
@@ -291,7 +304,7 @@ def main():
     if a.gate:
         out = {}
         for v in ["base", "control_long", "control_twin"]:
-            folder, s, p = run("train", v)
+            folder, s, p = run("train", v, execution=a.execution)
             out[v] = folder
             print(v, folder.name, {k: s[k] for k in ["gross_sharpe", "net_sharpe", "turnover_per_year", "net_vol_pct", "max_drawdown_pct"]})
             print("  ", p)
@@ -299,7 +312,7 @@ def main():
         (out["base"] / "gate.json").write_text(json.dumps({"level": level, "labels": labels}, indent=2))
         print("LEVEL", json.dumps(level)); print("LABELS", json.dumps(labels))
         return
-    folder, s, p = run(a.period, a.variant, delay=a.delay, borrow_rate=a.borrow, cost_mult=a.cost_mult)
+    folder, s, p = run(a.period, a.variant, delay=a.delay, borrow_rate=a.borrow, cost_mult=a.cost_mult, execution=a.execution)
     print(folder); print(s); print(p)
 
 

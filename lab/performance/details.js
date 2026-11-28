@@ -405,6 +405,24 @@
     return Array.from(groups, ([family, ids]) => ({ family, ids }));
   }
 
+  function sessionSeries(series) {
+    const calendar = series.evidence?.sessionCalendar;
+    if (series.frequency !== "daily" || !suppliedText(calendar)) return null;
+    const dates = series.evidence?.markSessionDates;
+    const labeled = series.evidence?.markTimeBasis === "date_label";
+    if (dates !== undefined && (!Array.isArray(dates) || dates.length !== series.times.length)) return null;
+    if (!dates && !labeled) return null;
+    const times = [];
+    for (let i = 0; i < series.times.length; i++) {
+      const date = dates ? dates[i] : new Date(series.times[i]).toISOString().slice(0, 10);
+      if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+      const time = Date.parse(date + "T00:00:00Z");
+      if (!finite(time) || new Date(time).toISOString().slice(0, 10) !== date || time <= (times.at(-1) ?? -Infinity)) return null;
+      times.push(time);
+    }
+    return {...series, times, evidence: {...series.evidence, markTimeBasis: "date_label"}};
+  }
+
   function benchmarkCurrency(series) {
     const currency = series.currency, declared = series.evidence?.returnCurrency;
     if (!suppliedText(currency)) return null;
@@ -976,6 +994,6 @@
     return entries.concat(researchFamilies.map(args => familyCoverage(series.evidence?.results, ...args)));
   }
 
-  return Object.freeze({ benchmark, trades, tails, correlationMatrix, strategyGroups, attribution, evidenceCoverage,
+  return Object.freeze({ sessionSeries, benchmark, trades, tails, correlationMatrix, strategyGroups, attribution, evidenceCoverage,
     returnMeasures, monthlyAmounts, calendarAverages, profitableWindows });
 });

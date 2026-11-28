@@ -4,7 +4,7 @@
 
 AI coding assistant: **OpenAI Codex, GPT-6 Luna**.
 
-[Copy the AI agent prompt](#create-a-report-with-an-ai-agent) · [Open the standalone example](examples/performance/report.html) · [Reporting guide](docs/performance.md) · [Portfolio sizing guide](docs/portfolio-sizing.md) · [Example input manifest](examples/performance/report.json)
+[Copy the AI agent prompt](#create-a-report-with-an-ai-agent) · [Try the synthetic demo](https://raw.githack.com/nishantpatel9999/performance-atlas-dashboard/codex/performance-report/examples/performance/report.html) · [Offline HTML](https://raw.githubusercontent.com/nishantpatel9999/performance-atlas-dashboard/codex/performance-report/examples/performance/report.html) · [Reporting guide](docs/performance.md) · [Portfolio sizing guide](docs/portfolio-sizing.md) · [Example input manifest](examples/performance/report.json)
 
 ![Portfolio overview with an equity curve, annual returns and drawdown history](docs/performance-preview.png)
 
@@ -98,7 +98,8 @@ inside my project].
    .claude/skills/ as read-only references. For projects built with this research
    pipeline, use vault/README.md to locate saved trials, reviews and stress tests.
 
-2. Identify the markets, dates, funding, cash flows, currencies, trading
+2. Follow docs/research-to-report.md to verify the portfolio identity, dated weights, frozen rules, trial history and exact approved test.
+   Identify the markets, dates, funding, cash flows, currencies, trading
    sessions, sampling frequency and costs. Label live, paper and backtest
    results. Distinguish training, validation and published out-of-sample
    results. Keep unopened tests sealed. Use actual portfolio equity or
@@ -157,7 +158,7 @@ findings and data gaps. Keep my data and report local unless I request sharing.
 
 ## Open the example
 
-Download the example HTML file and open it in a browser. The charts, settings and data are in that file. To build a fresh copy, use Python 3.12 or later and the FULL_SHA resolved in step 1.
+Open the [rendered demo](https://raw.githack.com/nishantpatel9999/performance-atlas-dashboard/codex/performance-report/examples/performance/report.html) or save the [standalone HTML](https://raw.githubusercontent.com/nishantpatel9999/performance-atlas-dashboard/codex/performance-report/examples/performance/report.html) to read it offline. On the first visit, select **Open the page** on the preview service. Open Build details to see the source version and UTC build date. The charts, settings and data are in that file. To build a fresh copy, use Python 3.12 or later and the FULL_SHA resolved in step 1.
 
 ```sh
 python atlas_release.py --revision FULL_SHA build --demo --output results/performance/report.html

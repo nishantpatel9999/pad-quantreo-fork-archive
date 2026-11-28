@@ -382,7 +382,7 @@
       ` · ${description}${boundaries}`);
     const marker = coverage === "gap" ? "‡" : coverage === "partial" ? "†" : "";
     const color = value < 0 ? "var(--loss)" : "var(--gain)";
-    const strength = value === 0 ? 0 : Math.round(10 + 34 * Math.sqrt(Math.min(1, Math.abs(value) / (scale || 1))));
+    const strength = value === 0 ? 0 : Math.round(8 + 26 * Math.sqrt(Math.min(1, Math.abs(value) / (scale || 1))));
     const amountAttr = amount === null ? "" : ` data-amount="${period.amount}"`;
     return `<td ${info} data-return="${value}"${amountAttr} data-tip="${title}" title="${title}" aria-label="${title}" tabindex="0" style="background:color-mix(in srgb, ${color} ${strength}%, var(--faint))"><span class="heat-value">${label}</span>${marker ? `<sup>${marker}</sup>` : ""}${amount === null ? "" : `<br><small>${amount}</small>`}</td>`;
   }
@@ -1252,6 +1252,7 @@
       }
       if (chosen.length < 2) {
         matrix = null;
+        $("export").disabled = true;
         context.cache = null;
         const reason =
           ids.length === 0
@@ -1283,6 +1284,7 @@
         };
       }
       matrix = context.cache.matrix;
+      $("export").disabled = false;
       const option = (id) =>
         `<option value="${escape(id)}" ${activeClass(id, context.focus)}>${escape(byId.get(id).name)}</option>`;
       const others = ids.filter((id) => !chosenSet.has(id));
@@ -1420,14 +1422,36 @@
     const assigned = byId.get(s.benchmarkId);
     const onlyPeer = peers.length === 1 && peers[0].kind !== "benchmark" ? peers[0] : null;
     const b = byId.get(state.peer) || assigned || onlyPeer;
-    const opts = options(s);
+    let opts = options(s);
     const assignment = assigned ? `Source benchmark is ${assigned.name}.` : "No source benchmark assigned.";
     const choiceNote = b && b.id !== assigned?.id ? ` The comparison uses ${b.name} as a peer.` : "";
     const prompt = !assigned && !onlyPeer ? '<option value="">Choose a comparison series</option>' : "";
     const choices = `<div class="toolbar"><label for="peer-select">Comparison series</label><select class="input-select" id="peer-select">${prompt}${peers.map((k) => `<option value="${escape(k.id)}" ${activeClass(k.id, b?.id)}>${escape(k.name)} · ${kinds[k.kind]}</option>`).join("")}</select></div>
       <p class="evidence-text">${escape(assignment + choiceNote)}</p>`;
     if (!b) return choices;
-    const pair = overlap(s, b, opts);
+    const left = D.sessionSeries(s), right = D.sessionSeries(b);
+    const compatible = left && right && left.evidence.sessionCalendar === right.evidence.sessionCalendar;
+    const useSession = compatible && state.peerClock === "session";
+    const original = s;
+    const reference = useSession ? right : b;
+    if (useSession) {
+      s = left;
+      // Map selected source marks to their declared trading dates, including overnight markets.
+      const first = original.times.findIndex(t => t >= opts.start);
+      const last = original.times.findLastIndex(t => t <= opts.end);
+      opts = {...opts, start: left.times[first] ?? Infinity, end: left.times[last] ?? -Infinity};
+    }
+    const pair = overlap(s, reference, opts);
+    const marks = series => series.times.filter(t => t >= opts.start && t <= opts.end);
+    const am = marks(s), bm = marks(reference), referenceTimes = new Set(bm);
+    const matched = am.filter(t => referenceTimes.has(t)).length;
+    const clock = series => series.evidence?.markTimeBasis === "date_label" ? "source date labels"
+      : new Date(series.times.at(-1)).toISOString().slice(11, 19) + " UTC at last mark";
+    const alignment = `<label>Compare by <select id="peer-clock" class="input-select"><option value="exact">Exact timestamp</option>
+      <option value="session" ${useSession ? "selected" : ""} ${compatible ? "" : "disabled"}>Trading session</option></select></label>
+      <p class="explain">${escape(original.name)}: ${clock(original)}. ${escape(b.name)}: ${clock(b)}.
+      ${matched} matched marks. Excluded marks: ${am.length - matched} selected, ${bm.length - matched} reference.
+      ${compatible ? "Session calendar: " + escape(left.evidence.sessionCalendar) + "." : "Session matching needs daily marks with the same declared session calendar and an explicit trading date per mark."}</p>`;
     let comparison = empty(
         "No shared opening and closing marks",
         "The two histories need at least two common timestamps inside the selected dates.",
@@ -1474,7 +1498,7 @@
       );
     }
     const n = Math.max(2, Math.round((s.periodsPerYear * state.months) / 12));
-    const rel = D.benchmark(s, b, { ...opts, rollingWindow: n });
+    const rel = D.benchmark(s, reference, { ...opts, rollingWindow: n });
     if (b.kind === "benchmark") {
       const basis = [
         `Benchmark history ${date(b.times[0])} – ${date(b.times.at(-1))} UTC.`,
@@ -1533,7 +1557,7 @@
             "The reference needs matching opening and closing intervals.",
         );
     return (
-      choices +
+      choices + alignment +
       `<div class="grid-hero">${panel("Indexed comparison", "Growth of 100 across shared opening and closing marks.", comparison)}${panel("Relative performance", "Measured on paired return intervals.", stats + (rel.reason ? `<p class="chart-caption">${escape(rel.reason)}</p>` : ""))}</div>` +
       snapshot +
       panel(
@@ -1570,7 +1594,7 @@
     return panel(
       "Strategy scorecard",
       `All report strategies. Selected closes run from ${date(range.start)} through ${date(range.end)} UTC. Each row shows its actual opening and closing marks. Select a name to open its charts.`,
-      controls +
+      controls + '<button type="button" class="small-button" id="score-export">Export strategy scorecard</button>' +
         '<div id="score-rows"></div><div class="score-nav"><span id="score-count"></span><div><button type="button" class="small-button" id="score-prev">Previous</button><button type="button" class="small-button" id="score-next">Next</button></div></div>',
       "",
       "standalone",
@@ -1618,6 +1642,10 @@
       0,
       Math.min(score.page, Math.ceil(filtered.length / 10) - 1),
     );
+    score.exportRows = filtered.map(k => {
+      const m = measures(k);
+      return [k.id,k.name,k.family ?? "",stamp(m.opening),stamp(m.end),m.totalReturn,m.cagr,m.maxDrawdown,m.sharpe];
+    });
     const start = score.page * 10;
     const rows = filtered.slice(start, start + 10).map((s) => {
       const m = measures(s);
@@ -1653,6 +1681,7 @@
     $("score-count").textContent = rows.length
       ? `${start + 1}–${start + rows.length} of ${filtered.length} strategies`
       : "0 strategies";
+    $("score-export").disabled = !filtered.length;
     $("score-prev").disabled = score.page === 0;
     $("score-next").disabled = start + rows.length >= filtered.length;
   }
@@ -1973,9 +2002,25 @@
   function explorerView(s, a) {
     const range = bounds(s);
     return `<div class="toolbar">${rollingControl()}<span>Rolling measures share this window. Selected dates ${date(range.start)} – ${date(range.end)} UTC.</span></div>
-      <div id="explorer-grid">${explorerItems(s, a).map(explorerCard).join("")}</div>`;
+      ${explorerGroups(explorerItems(s, a))}`;
   }
 
+  function explorerGroups(items) {
+    const groups = new Map();
+    for (const item of items) {
+      let group = "Risk ratios and volatility";
+      if (["returns", "rolling-return"].includes(item.id)) group = "Returns";
+      else if (["underwater", "maximum-drawdown", "rolling-maxDrawdown"].includes(item.id)) group = "Drawdowns";
+      else if (item.id.startsWith("source-")) group = /exposure/i.test(item.name) ? "Exposure" : "Source measures";
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group).push(item);
+    }
+    const ordered = ["Returns", "Drawdowns", "Risk ratios and volatility", "Exposure", "Source measures"].filter(k => groups.has(k));
+    return '<nav class="toolbar" aria-label="Jump to metric group">Jump to ' + ordered.map((k,i) =>
+      `<button type="button" class="small-button" data-metric-group="${i}">${k}</button>`).join("") +
+      '</nav><div id="explorer-grid">' + ordered.map((k,i) =>
+        `<h2 class="metric-group-heading" id="metric-group-${i}" tabindex="-1">${k}</h2>` + groups.get(k).map(explorerCard).join("")).join("") + '</div>';
+  }
   const usd = (v) =>
     Number.isFinite(v) ? "$" + decimal(v, 2) : "Not recorded";
   const marginKinds = {
@@ -2069,6 +2114,19 @@
     }
     return sessionFormatters.get(zone).format(t);
   }
+  function capitalSummary(s) {
+    const replay = s.evidence?.capitalReplay;
+    if (replay?.schema !== "atlas-capital-v1" || replay.unit !== "cent" || replay.currency !== "USD") return "";
+    const money = cents => Number.isSafeInteger(cents) ? usd(cents / 100) : "Unavailable";
+    const rows = [["Funding model", replay.funding], ["Policy date", replay.policyAsOf],
+      ["Opening reserve", money(replay.openingReserve)], ["Replay status", replay.status]];
+    if (replay.status === "complete" && replay.summary) {
+      rows.push(["Peak closing margin", money(replay.summary.peakClosingMargin)],
+        ["Peak session", replay.summary.peakDate], ["Largest dollar drawdown", money(replay.summary.maxDrawdown)],
+        ["Required pool", money(replay.summary.poolRequired)]);
+    } else if (replay.gap) rows.push(["First missing evidence", replay.gap.date + " · " + replay.gap.reason]);
+    return panel("Capital replay", "Full supplied replay in US dollars.", statList(rows), "", "standalone");
+  }
   function activityView(s) {
     const rows = sessionRows(s);
     if (!rows.length) {
@@ -2086,7 +2144,8 @@
       );
     }
     const bases = new Set(), intradayBases = new Set();
-    const peaks = new Map();
+    const peaks = new Map(), intradayPeaks = new Map();
+    let intradayLoad = null;
     let intradaySessions = 0, scenarioCloses = 0, peakScenario = null;
     let peakActive = null,
       peakOvernight = null,
@@ -2107,7 +2166,14 @@
     for (const r of rows) {
       const samples = (r.intradayMargin || []).filter((p) => Number.isFinite(p.marginUsd));
       if (samples.length) intradaySessions++;
-      for (const p of samples) intradayBases.add(p.marginBasis);
+      for (const p of samples) {
+        intradayBases.add(p.marginBasis);
+        if (p.marginUsd > (intradayPeaks.get(p.marginBasis)?.point.marginUsd ?? -1))
+          intradayPeaks.set(p.marginBasis, {row:r, point:p});
+        const equity = navAt.get(p.time);
+        if (equity > 0 && s.evidence?.markTimeBasis !== "date_label" && ["broker_requirement","schedule_estimate"].includes(p.marginBasis))
+          intradayLoad = Math.max(intradayLoad ?? 0, p.marginUsd / equity);
+      }
       const scenario = closingScenario(r);
       if (Number.isFinite(scenario)) {
         scenarioCloses++;
@@ -2261,6 +2327,13 @@
         }
         pick(rows[Math.min(rows.length - 1, Math.max(0, i + direction))].date);
       };
+      for (const button of document.querySelectorAll("[data-peak-index]")) {
+        button.onclick = () => {
+          const {row, kind, time, basis} = links[Number(button.dataset.peakIndex)];
+          cursor.inspectMargin(byDate.get(row.date), kind, time, basis);
+          $("activity-reading").focus();
+        };
+      }
       $("activity-prev").onclick = () => seek(-1);
       $("activity-next").onclick = () => seek(1);
       $("activity-zoom-in").onclick = () => cursor.zoomBy(2);
@@ -2269,6 +2342,17 @@
       $("activity-zoom-reset").onclick = () => cursor.resetZoom();
       showDay(selectedDate);
     });
+    const links = [];
+    function closingLink(row, amount, basis) {
+      const time = typeof row.closeTime === "string" ? Date.parse(row.closeTime) : row.closeTime ?? null;
+      links.push({row, amount, time, basis, kind:"overnight", label:"Highest closing · " + marginKind(basis)[0]});
+    }
+    for (const [basis, row] of peaks) closingLink(row, row.marginUsd, basis);
+    if (peakScenario) closingLink(rows[byDate.get(peakScenario.date)], peakScenario.amount, "schedule_scenario");
+    for (const [basis, {row, point}] of intradayPeaks) links.push({row, time:point.time, amount:point.marginUsd,
+      basis, kind:"intraday", label:"Highest observed · " + intradayKind(basis)[0]});
+    const peakButtons = '<div class="peak-links">' + links.map((link, i) =>
+      `<button type="button" class="small-button" data-peak-index="${i}">${escape(link.label)} · ${usd(link.amount)} · ${link.time == null ? link.row.date : new Date(link.time).toISOString()}</button>`).join("") + "</div>";
     const keys = [
       ["Active during session", "var(--activity)"],
       ["Held overnight", "var(--overnight)", true],
@@ -2289,7 +2373,8 @@
         usd(r.marginUsd) + " · " + r.date,
       ]),
       ...(peakScenario ? [["Peak overnight margin scenario", usd(peakScenario.amount) + " · " + peakScenario.date]] : []),
-      ["Peak margin load", pct(peakLoad, 1)],
+      ["Peak closing margin load", pct(peakLoad, 1)],
+      ...(intradayLoad == null ? [] : [["Peak intraday margin load", pct(intradayLoad, 1)]]),
     ];
     const source = [
       ["Session records", rows[0].date + " to " + rows.at(-1).date],
@@ -2338,13 +2423,13 @@
       panel(
         "Inspect a trading day",
         "",
-        '<div id="activity-reading"></div>',
+        '<div id="activity-reading" tabindex="-1"></div>',
         dateControl,
       ) +
       panel(
         "Capital requirements",
         "Peaks within the selected dates. Margin load uses matching USD equity.",
-        statList(summary),
+        peakButtons + statList(summary),
       ) +
       "</div>" +
       panel(
@@ -2543,6 +2628,13 @@
       )
       .join("");
     const context = [];
+    if (s.kind === "portfolio") {
+      const identity = s.evidence?.portfolioIdentity;
+      const kind = typeof identity === "string" ? identity : identity?.kind ?? identity?.identity;
+      const effective = s.evidence?.decisionRecord?.effectiveDate || identity?.effectiveDate;
+      context.push(escape(kind ? "Portfolio: " + kind.replaceAll("_", " ") : "Portfolio identity unspecified"));
+      if (effective) context.push(escape("Effective " + effective));
+    }
     if (s.assetClass) context.push(escape(s.assetClass));
     if (s.kind === "strategy" && s.family) context.push(escape(s.family));
     if (s.status)
@@ -2591,14 +2683,20 @@
         "Select a date range inside the recorded history.",
       );
     else $view.innerHTML = message + builders[state.view](s, a);
+    if (s.kind === "portfolio" && ["overview","activity"].includes(state.view))
+      $view.insertAdjacentHTML("beforeend", capitalSummary(s));
     for (const draw of plots) draw();
     updateScorecard();
     glossary.refresh({ series: s });
     lastWidth = $view.clientWidth;
+    const exportLabels = {compare:"Export correlation matrix",activity:"Export activity and margin",calendar:"Export monthly returns",explorer:"Export measures"};
+    const exportLabel = exportLabels[state.view] || "Export equity and drawdown";
+    $("export").querySelector("span").textContent = exportLabel;
+    $("export").setAttribute("aria-label", exportLabel);
     $("export").disabled =
-      state.view === "activity" ? !sessionRows(s).length : state.view === "calendar" ? !a.months.length : !a.times.length;
+      state.view === "compare" ? !state.correlation?.cache?.matrix : state.view === "activity" ? !sessionRows(s).length : state.view === "calendar" ? !a.months.length : !a.times.length;
     $("export").title =
-      state.view === "activity"
+      state.view === "compare" ? "Download the selected correlation matrix and interval counts as CSV" : state.view === "activity"
         ? "Download daily activity and USD requirements as CSV"
         : state.view === "calendar"
           ? "Download monthly returns and changes in equity as CSV"
@@ -2646,12 +2744,32 @@
     $("settings-error").textContent = "";
     $("settings").showModal();
   }
-  function exportData() {
+  function stamp(time) {
+    return Number.isFinite(time) ? new Date(time).toISOString() : "";
+  }
+  function exportData(scorecard = false) {
     const s = byId.get(state.id),
       a = analyze(s);
     const measures = state.view === "explorer" ? explorerItems(s, a) : null;
     const sessions = state.view === "activity" ? sessionRows(s) : null;
     const months = state.view === "calendar" ? D.monthlyAmounts(s, a) : null;
+    const range = bounds(s);
+    const rangeDates = [iso(range.start), iso(range.end)];
+    if (state.view === "compare") {
+      if (scorecard) {
+        const rows = [["strategy_id","name","family","opening_utc","closing_utc","total_return_fraction","cagr_fraction","max_drawdown_fraction","sharpe_ratio","range_start","range_end"],
+          ...score.exportRows.map(row => [...row,...rangeDates])];
+        download(rows, s, "scorecard", rangeDates);
+      } else {
+        const matrix = state.correlation?.cache?.matrix;
+        if (!matrix) return;
+        const rows = [["strategy_id","peer_id","correlation","matched_intervals","reason","range_start","range_end"]];
+        matrix.ids.forEach((id,i) => matrix.ids.forEach((peer,j) =>
+          rows.push([id,peer,matrix.values[i][j],matrix.counts[i][j],matrix.diagnostics[i][j].reason,...rangeDates])));
+        download(rows, s, "correlation", rangeDates);
+      }
+      return;
+    }
     const rows = months
       ? [["month", "return_pct", "equity_change", "unit", "coverage", "opening_utc", "closing_utc"]]
       : sessions
@@ -2663,7 +2781,7 @@
             "overnight_requirement_usd",
             "requirement_basis",
             "overnight_scenario_usd",
-            "intraday_observations",
+            "intraday_observations","record_type","timestamp_utc","sample_margin_usd","sample_basis","contributors_json",
           ],
         ]
       : measures
@@ -2677,7 +2795,7 @@
           new Date(m.closingTime).toISOString()]);
       }
     } else if (sessions) {
-      for (const r of sessions)
+      for (const r of sessions) {
         rows.push([
           r.date,
           r.active ?? "",
@@ -2686,7 +2804,12 @@
           r.marginBasis ?? "",
           closingScenario(r) ?? "",
           (r.intradayMargin || []).filter((p) => Number.isFinite(p.marginUsd)).length,
+          "session",typeof r.closeTime === "string" ? r.closeTime : stamp(r.closeTime),"","",JSON.stringify(r.activePositions ?? null),
         ]);
+        for (const p of r.intradayMargin || []) {
+          rows.push([r.date,"","","","","","","intraday",stamp(p.time),p.marginUsd,p.marginBasis,JSON.stringify(p.contributors ?? null)]);
+        }
+      }
     } else if (measures) {
       for (const measure of measures) {
         const windowMonths = measure.id.startsWith("rolling-") ? state.months : "";
@@ -2705,8 +2828,13 @@
           a.maxDrawdownPath[i],
         ]);
     }
+    const dates = sessions?.length ? [sessions[0].date,sessions.at(-1).date] : rangeDates;
+    download(rows,s,months ? "monthly" : sessions ? "activity" : measures ? "measures" : "equity",dates);
+  }
+  function download(rows, s, type, dates) {
     const csvField = (value) => {
-      const field = String(value);
+      let field = String(value ?? "");
+      if (typeof value === "string" && /^[=+@\-\t\r]/.test(field)) field = "'" + field;
       return /[",\r\n]/.test(field) ? '"' + field.replaceAll('"', '""') + '"' : field;
     };
     const blob = new Blob(
@@ -2718,11 +2846,7 @@
     link.href = url;
     link.download =
       (s.id.replace(/[^a-zA-Z0-9_-]+/g, "-") || "series") +
-      (months ? "-monthly" : sessions ? "-activity" : measures ? "-measures" : "") +
-      "-" +
-      (sessions ? sessions[0].date : iso(a.times[0])) +
-      "-" +
-      (sessions ? sessions.at(-1).date : iso(a.times.at(-1))) +
+      "-" + type + "-" + dates.join("-") +
       ".csv";
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
@@ -2730,6 +2854,12 @@
   document.addEventListener("click", (event) => {
     const b = event.target.closest("button");
     if (!b) return;
+    if (b.hasAttribute("data-metric-group")) {
+      const heading = $("metric-group-" + b.dataset.metricGroup);
+      heading.focus({preventScroll:true});
+      heading.scrollIntoView({block:"start"});
+      return;
+    }
     if (b.dataset.view || b.dataset.jump) {
       navigate(b.dataset.view || b.dataset.jump);
       return;
@@ -2760,6 +2890,9 @@
       return;
     }
     switch (b.id) {
+      case "score-export":
+        exportData(true);
+        break;
       case "score-prev":
         score.page--;
         updateScorecard();
@@ -2816,6 +2949,9 @@
     const el = event.target;
     if (el.id === "rolling-window") {
       state.months = Number(el.value);
+      render();
+    } else if (el.id === "peer-clock") {
+      state.peerClock = el.value;
       render();
     } else if (el.id === "peer-select") {
       state.peer = el.value;

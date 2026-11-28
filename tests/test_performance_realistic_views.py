@@ -312,7 +312,7 @@ class RealisticViewsTests(unittest.TestCase):
         self.assertEqual(self.page.locator("#explorer-distribution-source-1 rect[tabindex]").count(), 1)
         self.page.set_viewport_size({"width": 320, "height": 740})
         self.page.wait_for_function(
-            "document.querySelector('#explorer-grid section:nth-child(2)').offsetTop > "
+            "document.querySelector('#explorer-grid section:nth-of-type(2)').offsetTop > "
             "document.querySelector('#explorer-grid section').offsetTop")
         self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth"), 320)
         self.assertGreater(self.page.locator("#explorer-chart-source-0 svg").bounding_box()["width"], 240)

@@ -1813,3 +1813,6 @@ html:has(#series-picker[open]) { overflow: hidden; }
   font-weight: 650;
 }
 #series-options button:focus-visible { outline-offset: -3px; }
+
+.metric-group-heading { grid-column: 1 / -1; scroll-margin-top: 5rem; }
+.peak-links { display:flex; flex-wrap:wrap; gap:.5rem; margin-block:.75rem; }

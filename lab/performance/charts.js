@@ -772,7 +772,11 @@
       show(points[i]);
       if (anchor !== null) brushTo(view.x(anchor), view.x(current.at));
     };
-    return {showAt, hide, resetZoom, zoomToSession, zoomBy};
+    function inspectMargin(i, kind, time, basis) {
+      const p = data.margins.find(p => p.i === i && p.kind === kind && p.time === time && p.basis === basis);
+      if (p) { zoomToSession(p.row.date); show(p); select(p); }
+    }
+    return {showAt, inspectMargin, hide, resetZoom, zoomToSession, zoomBy};
   }
 
   function bars(host, data, options = {}) {

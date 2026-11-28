@@ -24,3 +24,7 @@ description: Act as the desk's Economist and write Pass 1 of a strategy for one 
 - The short Pass 1 fits in 500 words, the full one in 1500: tables over prose, one line per choice, no retelling of the sources.
 - Never edit notes, cards or other strategies. Write only the new folder, the journal status, and the Inbox lines.
 - Write in English. Never use a long dash.
+
+## Run evidence
+
+Follow [Research evidence](../../../docs/research-evidence.md) for the first plan, amendments, run purpose, input receipts, sealed-test approval and recovery. Include adverse stress runs in the admission evidence.

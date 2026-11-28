@@ -206,13 +206,21 @@ def tier_cost(res, w, daily, thin_bp=THIN_BP, hedge_cols=None):
     return (trade * bp / 1e4).sum(axis=1), trade.sum(axis=1)
 
 
-def run(variant, period, start, end, daily, funding, cost_bp, delay=0, tiered=True, thin_bp=THIN_BP, **kw):
+def simulate(variant, period, start, end, daily, funding, cost_bp, delay=0, tiered=True,
+             thin_bp=THIN_BP, execution="legacy", **kw):
     cal = pd.date_range(daily["date"].min(), daily["date"].max(), freq="D")
     days = [d for d in rebalance_days(cal) if pd.Timestamp(start) <= d <= pd.Timestamp(end)]
     w = build_weights(daily, funding, days, variant, **kw)
     if delay:
         w = delay_test(w, delay)
-    if not tiered:
+    if delay < 0:
+        raise ValueError("Fill delay must be nonnegative")
+    if execution != "legacy":
+        res = backtest(w, daily, funding, execution=execution, cost_bp=cost_bp, end=end,
+                       side_cost_bp=(thin_bp, LIQUID_BP) if tiered else None,
+                       hedge_cost_bp={HEDGE: HEDGE_BP} if tiered else None,
+                       liquidation_cost_bp=LIQ_BP, leverage="gross")
+    elif not tiered:
         res = backtest(w, daily, funding, cost_bp=cost_bp, band=BAND, leverage="gross", end=end)
     else:                                                              # engine at zero cost, then 1.5b tier from per-name trades
         res = backtest(w, daily, funding, cost_bp=0.0, liquidation_cost_bp=LIQ_BP, band=BAND, leverage="gross", end=end)
@@ -225,7 +233,27 @@ def run(variant, period, start, end, daily, funding, cost_bp, delay=0, tiered=Tr
         d["total"] = d[["price", "funding", "cost", "liquidation"]].sum(axis=1)
         res.notes["cost_tier_bp"] = {"thin": thin_bp, "liquid": LIQUID_BP, "hedge": HEDGE_BP, "forced": LIQ_BP}
     vname = variant + (f"-delay{delay}" if delay else "")
+    if execution != "legacy" and tiered:
+        res.notes["cost_tier_bp"] = {"thin": thin_bp, "liquid": LIQUID_BP, "hedge": HEDGE_BP, "forced": LIQ_BP}
+    if execution != "legacy":
+        vname += "-" + execution
     return res, vname
+
+
+def run(period, variant="base", open_test=False):
+    """Sealed runner interface for the declared tiered-fee, gross-leverage base."""
+    if (period == "test") != open_test:
+        raise ValueError("Only the sealed runner may request the test period")
+    if variant not in VARIANTS:
+        raise ValueError(f"Unknown strategy variant {variant}")
+    daily = load("crypto_daily", test_start=TEST_START, open_test=open_test)
+    funding = load("crypto_funding", test_start=TEST_START, open_test=open_test)
+    periods = {"train": TRAIN, "validation": VALIDATION,
+               "train+validation": (TRAIN[0], VALIDATION[1]), "test": (TEST_START, daily["date"].max())}
+    start, end = periods[period]
+    result, _ = simulate(variant, period, start, end, daily, funding, COST_BP)
+    return save_run(NAME, period, variant, result, params={"cost_tier_bp": result.notes["cost_tier_bp"],
+                    "delay": 0, "leverage": "gross"}, code_file=__file__)
 
 
 def depth_regression(y, x, depth, lags=BETA_LAGS, nw=14):
@@ -250,11 +278,11 @@ def depth_regression(y, x, depth, lags=BETA_LAGS, nw=14):
 
 
 def gate(daily, funding, start, end, period, cost_bp):
-    res, _ = run("base", period, start, end, daily, funding, cost_bp)
+    res, _ = simulate("base", period, start, end, daily, funding, cost_bp)
     folder, s = save_run(NAME, period, "base-tiered", res, params={"cost_tier_bp": res.notes["cost_tier_bp"], "delay": 0}, code_file=__file__)
-    resw, _ = run("winners", period, start, end, daily, funding, cost_bp)
+    resw, _ = simulate("winners", period, start, end, daily, funding, cost_bp)
     fw, sw = save_run(NAME, period, "winners-diagnostic-tiered", resw, params={"cost_tier_bp": resw.notes["cost_tier_bp"], "delay": 0}, code_file=__file__)
-    resd, _ = run("depth", period, start, end, daily, funding, cost_bp)
+    resd, _ = simulate("depth", period, start, end, daily, funding, cost_bp)
     fd, sd = save_run(NAME, period, "depth-diagnostic-tiered", resd, params={"cost_tier_bp": resd.notes["cost_tier_bp"], "delay": 0}, code_file=__file__)
     print("base run:", folder); print("winners diagnostic run:", fw); print("depth diagnostic run:", fd)
     print("reconstructed traded vs engine traded, max abs diff:", res.notes["tier_check_max_abs_diff"])
@@ -341,6 +369,10 @@ def main():
     ap.add_argument("--variant", choices=VARIANTS, default="base")
     ap.add_argument("--cost-bp", type=float, default=COST_BP)
     ap.add_argument("--check-lookahead", action="store_true", help="truncation test only, no run")
+    ap.add_argument("--execution", choices=["legacy", "next_close"], default="legacy")
+    ap.add_argument("--capacity-usd", type=float, help="Run next-close capacity stresses at this initial capital")
+    ap.add_argument("--participation", type=float, default=0.01, help="Share of modeled USD bar volume")
+    ap.add_argument("--quote-usd", type=float, help="Declared USD per USDT scenario conversion for capacity")
     ap.add_argument("--gate", action="store_true", help="train gate 1.11 #1 to #4")
     ap.add_argument("--stress", choices=list(STRESS), default=None, help="1.5b stress test")
     ap.add_argument("--diag", default=None, help="run folder: read-only diagnostics")
@@ -352,6 +384,8 @@ def main():
     funding = load("crypto_funding", test_start=TEST_START)
     px = daily.loc[daily["symbol"].isin(STABLECOINS), "mark_close"]
     assert px.between(0.97, 1.03).all(), "Data check #1: a listed stablecoin is not a peg"
+    if (a.gate or a.diag or a.check_lookahead) and (a.execution != "legacy" or a.capacity_usd is not None):
+        ap.error("Run execution stresses separately from the frozen gate or diagnostics")
     if a.check_lookahead:
         cal = pd.date_range(daily["date"].min(), daily["date"].max(), freq="D")
         days = [d for d in rebalance_days(cal) if pd.Timestamp(start) <= d <= pd.Timestamp(end)]
@@ -365,9 +399,30 @@ def main():
         gate(daily, funding, start, end, a.period, a.cost_bp)
         return
     kw = STRESS.get(a.stress, {})
-    res, vname = run(a.variant, a.period, start, end, daily, funding, a.cost_bp, a.delay, **kw)  # tiered cost (1.5b)
+    if a.capacity_usd is not None:
+        from lab.checks import execution_stress
+        if a.quote_usd is None or not np.isfinite(a.quote_usd) or a.quote_usd <= 0:
+            ap.error("Capacity stress requires a positive --quote-usd assumption")
+        if a.delay or a.stress:
+            ap.error("Run capacity stress separately from delay and formation stresses")
+        calendar = pd.date_range(start, end)
+        w = build_weights(daily, funding, calendar, a.variant)
+        bars = daily.assign(volume_usd=daily["quote_volume"] * a.quote_usd)
+        scenarios = execution_stress(w, bars, funding, capital_usd=a.capacity_usd,
+                                     participation=a.participation, cost_bp=a.cost_bp,
+                                     leverage="gross", end=end, side_cost_bp=(THIN_BP, LIQUID_BP),
+                                     hedge_cost_bp={HEDGE: HEDGE_BP}, liquidation_cost_bp=LIQ_BP)
+        for label, result in scenarios:
+            folder, _ = save_run(NAME, a.period, a.variant + "-" + label + "-capacity", result,
+                                 params={"scenario": label, "usd_per_usdt": a.quote_usd},
+                                 purpose="stress", counts=False, code_file=__file__)
+            print(folder)
+        return
+    res, vname = simulate(a.variant, a.period, start, end, daily, funding, a.cost_bp, a.delay,
+                          execution=a.execution, **kw)  # tiered cost (1.5b)
     vname += f"-{a.stress}" if a.stress else ""
-    folder, s = save_run(NAME, a.period, vname, res, params={"cost_tier_bp": res.notes.get("cost_tier_bp"), "delay": a.delay, "stress": a.stress}, code_file=__file__)
+    evidence = {"purpose": "stress", "counts": False} if a.delay or a.stress or a.execution != "legacy" else {}
+    folder, s = save_run(NAME, a.period, vname, res, **evidence, params={"cost_tier_bp": res.notes.get("cost_tier_bp"), "delay": a.delay, "stress": a.stress}, code_file=__file__)
     print(folder)
     for k, v in s.items():
         print(f"{k}: {v}")
