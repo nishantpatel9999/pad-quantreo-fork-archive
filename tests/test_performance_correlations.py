@@ -64,7 +64,8 @@ class CorrelationBrowserTests(unittest.TestCase):
     def test_selected_strategy_beyond_first_page_stays_in_matrix_and_keyboard_selection_retains_focus(self):
         strategies = [strategy(f"s{i}", f"Strategy {i:02d}") for i in range(52)]
         box = self.open_report(strategies)
-        self.page.locator("#series-select").select_option("s51")
+        self.page.locator("#series-picker-trigger").click()
+        self.page.locator("#series-options").get_by_role("button", name="Strategy 51", exact=True).click()
         focus = box.get_by_label("Focus strategy", exact=True)
         self.assertEqual(focus.input_value(), "s51")
         self.assertEqual(box.locator("thead [scope=col][data-focused]").inner_text(), "Strategy 51")
@@ -173,7 +174,8 @@ class CorrelationBrowserTests(unittest.TestCase):
         self.assertIn("Outside", box.get_by_role("table", name="Strategy return correlations").inner_text())
         self.page.locator('[data-kind="strategy"]').click()
         self.assertEqual(group.input_value(), "p")
-        self.page.locator("#series-select").select_option("c")
+        self.page.locator("#series-picker-trigger").click()
+        self.page.locator("#series-options").get_by_role("button", name="Outside", exact=True).click()
         self.assertEqual(box.get_by_label("Focus strategy").input_value(), "c")
         self.assertNotIn("Fund", box.locator("select#correlation-group option").all_text_contents())
 

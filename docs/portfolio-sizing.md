@@ -60,15 +60,17 @@ The third floor restated as a cap: one contract should not give the strategy, st
 
 The margins below are published TradeStation overnight initial requirements observed on October 31, 2026. They are a dated snapshot, not a quote.
 
-| Contract | Margin | Example drawdown per contract | Floor A | Floor B | Step |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| MES (micro S&P) | $2,856 | $4,000 | $13,712 | $8,568 | **$13,712** |
-| MBT (micro bitcoin) | $1,871 | $3,000 | $9,742 | $5,613 | **$9,742** |
-| LH (lean hogs) | $1,650 | $5,000 | $13,300 | $4,950 | **$13,300** |
-| RB (gasoline) | $10,399 | $8,000 | $36,798 | $31,197 | **$36,798** |
-| ES (S&P) | $28,558 | $15,000 | $87,116 | $85,674 | **$87,116** |
+Sigma and drawdown are illustrative assumptions. Every amount is in USD.
 
-Reading the first row: one MES contract in a strategy with a $4,000 tested maximum drawdown needs about $13,700 of equity behind it, not the $2,856 margin and not a round $5,000 or $8,000. A fixed tier such as $8,000 per micro contract survives the normal drawdown but not the drawdown arriving together with a margin spike. That is a legitimate choice for a risk-tolerant account, but it must be a recorded choice, not an accident.
+| Contract | Margin | Drawdown | Daily sigma | Floor A | Floor B | Floor C | Step | Binding floor |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| MES | 2,856 | 4,000 | 250 | 13,712 | 8,568 | 16,000 | 16,000 | Volatility |
+| MBT | 1,871 | 3,000 | 125 | 9,742 | 5,613 | 8,000 | 9,742 | Combined stress |
+| LH | 1,650 | 5,000 | 200 | 13,300 | 4,950 | 12,800 | 13,300 | Combined stress |
+| RB | 10,399 | 8,000 | 550 | 36,798 | 31,197 | 35,200 | 36,798 | Combined stress |
+| ES | 28,558 | 15,000 | 1,500 | 87,116 | 85,674 | 96,000 | 96,000 | Volatility |
+
+For MES, the volatility floor sets the step at $16,000. Without sigma, the step is incomplete.
 
 ## Stepping quantity up and down
 
@@ -180,3 +182,82 @@ The defaults above rest on published practice and literature, paraphrased rather
 - Moreira and Muir (2017) and the volatility-managed portfolio literature summarized in the vault's volatility-targeting technique card: scaling exposure inversely to measured volatility improves risk-adjusted performance across asset classes.
 
 When any of these sources and this guide disagree in detail, the guide's floors still apply: they encode the overlap of the sources, not any one author's full system.
+
+## Run a dated futures capital replay
+
+Run `python -m lab.capital input.json > capital.json`. Add `--activity` to emit an
+Atlas activity sidecar in USD. Use a separate destination for each output.
+The full bundle uses schema `atlas-capital-v1`. All monetary fields in the
+input and full bundle use **integer US cents**, including per-contract costs.
+The example below contains synthetic data.
+
+```json
+{
+  "funding": "pooled", "openingReserve": 2000000, "designReserve": 150000,
+  "policyAsOf": "2020-01-01", "sessionDates": ["2020-01-02"],
+  "members": {"trend": {"symbol": "F1", "sector": "Rates", "assetClass": "futures",
+    "riskCluster": "Duration", "admission": "2020-01-02",
+    "admissionReason": "Owner approved after three months of forward observation"}},
+  "sessions": [{"date": "2020-01-02", "transfers": {"trend": 1600000},
+    "observations": {"trend": {"longPnl": 0, "direction": 1, "canFill": true,
+      "costPerSide": 250, "margin": 250000, "marginSource": "Synthetic schedule",
+      "marginFrom": "2020-01-01", "marginTo": "2020-01-31",
+      "drawdown": 300000, "sigma": 20000, "riskAsOf": "2020-01-01",
+      "riskSource": "Synthetic one-contract training ledger"}}}]
+}
+```
+
+Supply an explicit trading calendar. Supply one record for every admitted member at
+every expected settlement. The decision takes place after the session P&L mark.
+Use only information available at that decision, including the executable direction
+(−1, 0 or 1) and the cost per contract per side, inclusive of commissions, fees and
+estimated slippage. `longPnl` is the gross change in value of one long contract
+since the prior settlement. Previous signed quantity earns that change. Fill costs
+apply to the entire signed quantity change, including a reversal. Set `canFill` to
+false for a missed fill. A known settlement mark is still required. Supply explicit
+zeros for known zero values. This replay models one settlement fill opportunity per
+session and a single USD futures series per member. Rolls, changes of multiplier,
+FX conversion and intraday trades require explicit upstream execution evidence.
+For an observed closing requirement, the optional session object `brokerClose`
+takes a source label, an offset-aware ISO timestamp, the closing `quantities`
+map for every admitted strategy, the account `margin` in cents, and signed
+`adjustments` keyed by description (for example a spread credit). Gross schedule
+legs plus these adjustments must equal the broker total. A mismatch stops the
+replay. Execution sizing uses the dated gross schedule. Closing utilization uses
+the matching observed requirement when supplied. Use the separate broker
+activity path for measured intraday totals.
+
+Use `flows` for signed external deposits or withdrawals keyed by member ID or
+`reserve`. Use `transfers` to allocate existing reserve cash to a member without
+creating an external flow. Each member sizes from its own cash after settlement.
+Pooled accounts share collateral. Siloed accounts also enforce collateral per
+member. Required margin is the sum of absolute quantities times dated overnight
+rates. Report measured broker netting separately. The additive estimate gives
+no credit for offsets. The policy date identifies the approved design reserve,
+expressed as a cash loss. Admission begins at up to one contract. Record the
+seasoning evidence or owner override in `admissionReason`.
+
+`riskAsOf` is the date the loss and volatility estimate became available.
+Optional `historicalPeakMargin` uses schedule evidence available by the same
+decision. The model publishes the three floors, every binding floor, and their
+inputs. Late risk estimates and expired schedules stop the replay. Correct the
+source or run a separately labelled hypothetical scenario. An incomplete replay
+returns its verified prefix, first gap, and a null summary. CLI exit codes are
+0 for complete, 1 for incomplete session evidence and 2 for invalid input.
+
+Each row reconciles opening cash plus external flow plus net P&L to closing equity.
+Member contributions include fill costs. The running peak adjusts for external
+flows. A loss of one design reserve cuts capacity in half. Two reserves restrict
+each strategy to at most one existing contract. Recovery within 10% of the prior
+flow-adjusted high, with loss below one reserve, restores at most one contract
+per member per settlement. Five consecutive closing utilization breaches activate
+the 40% cap at the next decision. Collateral reductions address the largest dollar
+requirements first. Failed reductions leave their exposure visible. A silo shortfall
+can coexist with positive portfolio free collateral.
+
+The summary computes a **retrospective** pool requirement sufficient for twice
+the observed peak margin plus twice portfolio drawdown, with a 5% operating buffer
+and a 40% peak utilization limit. Keep this estimate outside historical decisions.
+The activity export presents historical schedule estimates and doubled-margin stress
+as separate series. The full bundle also contains sector and risk-cluster concentration,
+same-instrument overlap, signed holdings, admission evidence and closing cash.

@@ -63,7 +63,7 @@ class PublicChannel:
 
     def read(self, url, limit):
         self.urls.append(url)
-        if url == f"{release.API}/branches/codex%2Fperformance-report":
+        if url == f"{release.API}/branches/main":
             i = self.lookups
             self.lookups += 1
             sha = self.heads[i]

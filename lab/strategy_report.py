@@ -80,10 +80,18 @@ def periods_of(name):
 def list_runs(rdir):
     runs = []
     for d in sorted(rdir.iterdir()):
+        if d.name.startswith("."):
+            continue
+        if "-test-" in d.name:
+            lock = rdir / "TEST_DONE"
+            if not lock.exists() or d.name != json.loads(lock.read_text()).get("run"):
+                continue
         if (d / "summary.json").exists() and (d / "daily.parquet").exists():
             s = json.loads((d / "summary.json").read_text())
             runs.append({"dir": d, "id": d.name, "period": s.get("period"), "variant": s.get("variant"), "s": s})
-    return runs
+    lock = rdir / "TEST_DONE"
+    approved = json.loads(lock.read_text()) if lock.exists() else {}
+    return [r for r in runs if r["period"] != "test" or r["id"] == approved.get("run")]
 
 
 def daily_of(run):
@@ -164,6 +172,9 @@ def luck_rows(strategy, family, asset):
             except ValueError: pass
         if len(cells) == 8 and (cells[0] == f"family and asset: {family} · {asset}" or cells[0] == "desk"):
             row = {"N": cells[1], "rho": cells[2], "N_eff": cells[3], "years": cells[4], "luck": cells[5], "best": cells[6], "above": cells[7]}
+            if float(row["luck"]) < 0:
+                row["luck"] = "0.00"
+                row["above"] = row["best"].split()[0]
             out["desk" if cells[0] == "desk" else "family_asset"] = row
     return out
 
@@ -213,8 +224,8 @@ def compute(name):
     chain = [pick("train"), pick("validation"), pick("train+validation")]
     test_run = None
     if tested:
-        test_id = json.loads(lock.read_text()).get("run")
-        test_run = next((r for r in runs if r["id"] == test_id), pick("test"))
+        from lab.research_evidence import exact_test
+        test_run = exact_test(json.loads(lock.read_text()), runs, name)
         chain.append(test_run)
     chain = [r for r in chain if r]
     if not chain:

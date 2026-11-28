@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 REPOSITORY = "nishantpatel9999/performance-atlas-dashboard"
-CHANNEL = "codex/performance-report"
+CHANNEL = "main"
 PACKAGE = Path(__file__).resolve().parent
 IDENTITY = {"schema": 1, "skill": "performance-atlas-report", "repository": REPOSITORY, "channel": CHANNEL}
 
@@ -66,6 +66,9 @@ def validate_stamp(stamp):
         expected = _local_stamp(stamp.get("source_sha256"), stamp["built_utc"])
     else:
         expected = make_stamp(stamp["revision"], stamp.get("revision_utc"), built_utc=stamp["built_utc"])
+    # Keep the original channel when reading reports built before consolidation.
+    if stamp.get("channel") == "codex/performance-report":
+        expected["channel"] = stamp["channel"]
     if stamp != expected:
         raise ValueError("The Atlas version, source and UTC dates must agree in atlas-build")
     return expected
@@ -91,7 +94,7 @@ def _checkout_source():
             if git("remote", "get-url", remote).rstrip("/").removesuffix(".git") not in origins:
                 continue
             refs = git("for-each-ref", "--contains=HEAD", "--format=%(refname)",
-                       f"refs/remotes/{remote}/{CHANNEL}", f"refs/remotes/{remote}/main")
+                       f"refs/remotes/{remote}/{CHANNEL}")
             if refs:
                 revision, published = git("log", "-1", "--format=%H%n%cI").splitlines()
                 return make_stamp(revision, published)

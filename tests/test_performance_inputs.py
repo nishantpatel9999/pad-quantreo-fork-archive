@@ -371,8 +371,12 @@ class NativeTests(unittest.TestCase):
                                   "low": prices - 1, "close": prices})
         weights = self.pd.DataFrame({"UNIT": [0.6, -0.4, 0.0]}, index=times[[0, 30, 70]])
         result = backtest(weights, bars, cost_bp=8.0)
+        from lab import research_evidence as ev, trials
         engine_hash = runs.lab_sha()
-        with patch.object(runs, "ROOT", self.root), patch.object(runs, "lab_sha", return_value=engine_hash):
+        fingerprints = ev.engine_at(runs.ROOT)
+        with (patch.object(runs, "ROOT", self.root), patch.object(runs, "lab_sha", return_value=engine_hash),
+              patch.object(ev, "engine_at", return_value=fingerprints), patch.object(trials, "ROOT", self.root),
+              patch.object(trials, "FILE", self.root / "Trials.csv")):
             folder, _ = runs.save_run("Test Model", "validation", "base", result,
                                       code_file=self.root / "strategies/model.py")
         output = self.root / "single.html"
@@ -667,12 +671,18 @@ class NativeTests(unittest.TestCase):
         book = next(s for s in report["series"] if s["kind"] == "portfolio")
         members = [s for s in report["series"] if s["kind"] == "strategy"]
         self.assertEqual({s["name"] for s in members}, {"Test Model", *legs})
-        self.assertNotIn("attribution", book["evidence"])
+        self.assertEqual(book["evidence"]["attribution"]["basis"], "paper_additive")
+        contributions = book["evidence"]["paperContributions"]
+        self.assertEqual(set(contributions["byMember"]), {m["id"] for m in members})
+        expected_dates = self.pd.to_datetime(book["times"][1:], unit="ms", utc=True).strftime("%Y-%m-%d").tolist()
+        self.assertEqual(contributions["dates"], expected_dates)
+        np.testing.assert_allclose(np.sum(list(contributions["byMember"].values()), axis=0),
+                                   np.diff(book["equity"]) / book["equity"][0], rtol=0, atol=1e-13)
         self.assertNotIn("costs", book)
         self.assertNotIn("assetClass", book)
         self.assertIn("risk", book["evidence"]["holdingsBasis"].lower())
-        self.assertIn("in-sample", book["evidence"]["method"].lower())
-        self.assertIn("proposal", " ".join(book["notes"]).lower())
+        self.assertIn("trailing correlations", book["evidence"]["method"].lower())
+        self.assertEqual(book["evidence"]["portfolioIdentity"], "candidate")
         captured = {}
         run = book_report.Book.run
 

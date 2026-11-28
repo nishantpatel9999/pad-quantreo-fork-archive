@@ -481,7 +481,7 @@ def _book_activity(book, days, positions, sidecar, output):
 
 
 def book_bundle(name, strategies=(), imports=(), *, currency=None, opening_date=None, opening_capital=None,
-                calendar=None, session_dates=None, activity=None, output=None):
+                calendar=None, session_dates=None, activity=None, output=None, identity=None, book_file=None, as_of=None):
     """Export the all-candidate book. activity accepts a portfolio JSON sidecar or daily CSV.
 
     Pass the planned HTML output path to protect the sidecar and its referenced files.
@@ -492,11 +492,37 @@ def book_bundle(name, strategies=(), imports=(), *, currency=None, opening_date=
     if imports and (opening_date is None or opening_capital is None):
         raise ValueError("imported contributions require --opening-date and --opening-capital")
     capital = _capital(1.0 if opening_capital is None else opening_capital)
+    identity = identity or ("candidate" if strategies or imports else "paper")
+    if identity not in {"candidate", "paper", "funded", "proposed"}:
+        raise ValueError("unknown portfolio identity")
+    selected = None
+    record = {"identity": identity, "effectiveDate": None}
     desk = list(strategies or [])
+    if identity != "candidate":
+        if desk or imports:
+            raise ValueError("use the book record to select members for a recorded portfolio")
+        book = book_report.read_book(Path(book_file or book_report.BOOK_FILE))
+        selected, record = book_report.decisions.select_record(book, identity, as_of)
+        names_to_load = selected[selected > 0].index.tolist()
+        if not names_to_load:
+            raise ValueError(f"{identity} has no allocated risk; supply dated cash/equity marks for a cash-only report")
+        imported_rows = []
+        for member in names_to_load:
+            paths = book["files"].get(member)
+            if paths:
+                if len(paths) != 1 or opening_date is None or opening_capital is None:
+                    raise ValueError("recorded imports require one contribution file and explicit opening date and capital")
+                family = next(r["family"] for r in book["rows"] if r["name"] == member)
+                imported_rows.append((member, paths[0], family))
+            else:
+                desk.append(member)
+        imports = imported_rows
+    elif as_of:
+        raise ValueError("--as-of requires a dated portfolio decision")
     if not desk and not imports:
         desk = book_report.passed_strategies()
     names = desk + [entry[0] for entry in imports]
-    if len(names) < 2 or len(set(names + [name])) != len(names) + 1:
+    if len(names) < (2 if identity == "candidate" else 1) or len(set(names + [name])) != len(names) + 1:
         raise ValueError("a book requires at least two distinct strategy names and a separate portfolio name")
     members, nets, families, positions = [], {}, {}, {}
     read_positions = activity is None and not imports
@@ -518,9 +544,11 @@ def book_bundle(name, strategies=(), imports=(), *, currency=None, opening_date=
     if not np.isfinite(scaled.to_numpy()).all():
         raise ValueError("a member has zero trailing volatility and an undefined native scale")
     model = book_report.Book(scaled, families)
-    weights = model.eq_weights(names)
+    weights = model.eq_weights(names) if selected is None else selected.loc[names]
     try:
-        pnl, _, multiplier = model.run(weights)
+        parts, exposures, multipliers = model.components(weights)
+        pnl = parts.sum(axis=1)
+        multiplier = float(multipliers.iloc[-1])
     except (ZeroDivisionError, ValueError) as exc:
         raise ValueError("native diversification sizing is undefined on the common window") from exc
     if not np.isfinite(pnl.to_numpy()).all():
@@ -538,12 +566,20 @@ def book_bundle(name, strategies=(), imports=(), *, currency=None, opening_date=
             "equity": equity_from_returns(pnl, capital, "contributions"), "source": "research-pipeline book construction",
             "accounting": "Risk-scaled daily net contributions on fixed initial capital",
             "holdings": [{"id": n, "weight": float(weights[n])} for n in names],
-            "evidence": {"type": "native", "method": "All-candidate construction with native lagged volatility sizing. "
-                         "The diversification multiplier uses in-sample correlations from the full common window.",
+            "evidence": {"type": "native", "method": f"{identity.title()} risk budget scenario with lagged volatility and trailing correlations.",
+                          "portfolioIdentity": identity, "decisionRecord": record,
+                          "forwardEvaluation": book_report.decisions.forward_evidence(pnl.index, pnl, record),
+                          "commonWindow": {"commonObservations": len(scaled), "memberObservations":
+                              {n: len(nets[n]) for n in names}},
+                          "attribution": {"basis": "paper_additive"},
+                          "paperContributions": {"unit": "fraction of opening paper index",
+                              "dates": [str(day.date()) for day in days],
+                              "byMember": {n: parts[n].tolist() for n in names}},
+                          "scaledSleeveMultipliers": {n: exposures[n].tolist() for n in names},
                          "holdingsBasis": "Family risk-budget fractions before volatility and diversification scaling.",
                          "diversificationMultiplier": multiplier,
                          "annualVolatilityTarget": book_report.BOOK_VOL},
-            "notes": ["This is the full all-candidate book. The upstream pruned proposal is a separate result.",
+            "notes": [f"{identity.title()} risk-budget replay. Historical P&L models the selected weights on a common window. Actual account P&L requires account equity.",
                       "Each strategy shows its native standalone comparison on the same common window.",
                       "Input net P&L includes the charges in each source ledger. Portfolio-level costs are unavailable."]}
     if all(member.get("assetClass") for member in members):
@@ -552,4 +588,4 @@ def book_bundle(name, strategies=(), imports=(), *, currency=None, opening_date=
     series = [item, *members]
     _apply_calendar(series, scaled.ne(0).any(axis=1), calendar, session_dates, imported=bool(imports))
     _book_activity(item, days, positions, activity, output)
-    return _bundle(name, series, "Native all-candidate construction from common-currency net contributions.")
+    return _bundle(name, series, f"{identity.title()} risk-budget scenario from common-currency net contributions.")

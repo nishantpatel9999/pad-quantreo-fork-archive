@@ -64,9 +64,9 @@ class DailyChartTests(unittest.TestCase):
         p.keyboard.press("ArrowLeft")
         self.assertNotEqual(chart.locator(".chart-tip").inner_text(), lines)
         with p.expect_download() as download:
-            p.get_by_role("button", name="Export data").click()
+            p.get_by_role("button", name="Export activity and margin").click()
         with Path(download.value.path()).open() as source:
-            exported = list(csv.DictReader(source))
+            exported = [r for r in csv.DictReader(source) if r["record_type"] == "session"]
         self.assertGreater(len(exported), 200)
         self.assertLess(len(exported), 300)
         self.assertEqual(exported[-1]["session_date"], "2025-12-31")
@@ -102,9 +102,9 @@ class DailyChartTests(unittest.TestCase):
         p.get_by_role("button", name="Apply settings").click()
         self.assertEqual(day.input_value(), "2023-12-27")
         with p.expect_download() as download:
-            p.get_by_role("button", name="Export data").click()
+            p.get_by_role("button", name="Export activity and margin").click()
         with Path(download.value.path()).open() as stream:
-            values = list(csv.DictReader(stream))
+            values = [r for r in csv.DictReader(stream) if r["record_type"] == "session"]
         self.assertEqual([r["overnight_requirement_usd"] for r in values], ["", "1200"])
         self.assertEqual([r["requirement_basis"] for r in values], ["unknown", "broker_requirement"])
 
@@ -117,4 +117,41 @@ class DailyChartTests(unittest.TestCase):
         p.locator('[data-view="activity"]').click()
         self.assertIn("daily position", p.locator("#view").inner_text().lower())
         self.assertEqual(p.locator("#activity-chart svg").count(), 0)
-        self.assertTrue(p.get_by_role("button", name="Export data").is_disabled())
+        self.assertTrue(p.get_by_role("button", name="Export activity and margin").is_disabled())
+
+    def test_peak_button_matches_timestamp_amount_and_basis_in_export(self):
+        page = self.page
+        page.goto(self.report.as_uri() + "#activity")
+        peak = page.locator("[data-peak-index]").filter(has_text="Highest observed").first
+        peak.click()
+        selection = page.locator("#activity-day").input_value()
+        reading = page.locator("#activity-reading").inner_text()
+        with page.expect_download() as download:
+            page.locator("#export").click()
+        with Path(download.value.path()).open(newline="") as stream:
+            rows = [r for r in csv.DictReader(stream) if r["record_type"] == "intraday"]
+        spike = max(rows, key=lambda row: float(row["sample_margin_usd"]))
+        self.assertEqual(spike["session_date"], selection)
+        self.assertIn(spike["timestamp_utc"], reading)
+        self.assertIn(f"${float(spike['sample_margin_usd']):,.2f}", reading)
+        self.assertTrue(spike["sample_basis"])
+
+    def test_session_alignment_requires_explicit_calendar_and_dates(self):
+        from datetime import datetime, timezone
+        times = [1704067200000 + i * 86400000 for i in range(4)]
+        labels = [datetime.fromtimestamp(t/1000, timezone.utc).date().isoformat() for t in times]
+        def series(ident, hour):
+            return {"id": ident, "kind": "strategy" if ident == "left" else "benchmark", "name": ident,
+                    "currency":"USD","frequency":"daily","periodsPerYear":252,
+                    "times":[t + hour*3600000 for t in times],"equity":[100,101,99,103],
+                    "evidence":{"sessionCalendar":"Desk A", "markSessionDates":labels}}
+        left, right = series("left",16), series("right",0)
+        left["benchmarkId"] = "right"
+        report = render_bundle({"version":1,"title":"Session comparison","series":[left,right]}, self.root/"sessions.html")
+        page = self.page
+        page.goto(report.as_uri() + "#compare")
+        self.assertIn("0 matched marks", page.locator("#view").inner_text())
+        page.locator("#peer-clock").select_option("session")
+        self.assertIn("4 matched marks", page.locator("#view").inner_text())
+        self.assertEqual(page.locator("#peer-chart svg").count(),1)
+        self.assertEqual(page.locator("dt", has_text="Matched return intervals").locator("+ dd").inner_text(),"3")

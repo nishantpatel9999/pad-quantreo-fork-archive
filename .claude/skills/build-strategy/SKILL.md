@@ -26,3 +26,7 @@ description: Act as the desk's Developer: turn a reviewed and data-checked strat
 - Never judge the strategy beyond the gate Pass 1 asks you to compute: the verdict on predictions, luck and regimes belongs to the Analyst.
 - Do not rewrite the lab. If it lacks something, say what, and code it in the strategy file only if it is specific to this strategy.
 - Code and reports in English. Never use a long dash.
+
+## Run evidence
+
+Follow [Research evidence](../../../docs/research-evidence.md) for the first plan, amendments, run purpose, input receipts, sealed-test approval and recovery. Include adverse stress runs in the admission evidence.

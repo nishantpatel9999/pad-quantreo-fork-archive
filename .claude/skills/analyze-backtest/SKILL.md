@@ -22,3 +22,7 @@ description: Act as the desk's Analyst: read the saved runs of a built strategy 
 - A good Sharpe is not an argument. A prediction that fails, a control that collapses, a P&L made by another mechanism than the one written: each is written in plain words, at the top.
 - Never open the test period before the lock exists.
 - Write in English. Never use a long dash. Backtest charts, if any: cumulative return in %, linear scale.
+
+## Run evidence
+
+Follow [Research evidence](../../../docs/research-evidence.md) for the first plan, amendments, run purpose, input receipts, sealed-test approval and recovery. Include adverse stress runs in the admission evidence.

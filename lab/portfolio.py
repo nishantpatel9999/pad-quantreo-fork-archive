@@ -39,6 +39,11 @@ import numpy as np                                                    # noqa: E4
 import pandas as pd                                                   # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
+if __package__:
+    from . import portfolio_decisions as decisions
+else:
+    import portfolio_decisions as decisions
+
 PPY = 365
 STRAT_VOL, BOOK_VOL, IDM_CAP, VOL_WINDOW = 0.15, 0.10, 2.5, 60
 BLOCK, DRAWS = 20, 2000
@@ -86,15 +91,13 @@ def scale(r):
 
 def weights(names, families):
     fam = pd.Series(families, index=names)
-    return pd.Series({n: 1 / fam.nunique() / (fam == fam[n]).sum() for n in names})
+    return decisions.family_weights(names, fam)
 
 
 def book(R, w):
     """Equal risk weights, then the IDM toward the 10% target, capped."""
-    raw = R[w.index] @ w
-    C = R[w.index].corr().to_numpy()
-    idm = min(IDM_CAP, 1 / np.sqrt(w.to_numpy() @ C @ w.to_numpy())) if len(w) > 1 else 1.0
-    return raw * idm * BOOK_VOL / STRAT_VOL, idm
+    parts, _, multiplier = decisions.replay(R, w, window=VOL_WINDOW, cap=IDM_CAP, ratio=BOOK_VOL/STRAT_VOL)
+    return parts.sum(axis=1), float(multiplier.iloc[-1])
 
 
 def sharpe(r):
@@ -103,8 +106,7 @@ def sharpe(r):
 
 
 def max_dd(r):
-    eq = r.cumsum()
-    return float((eq - eq.cummax()).min())
+    return float(decisions.drawdowns(r)[0].min())
 
 
 def block_bootstrap(T, rng):
@@ -150,6 +152,8 @@ def main():
     N = N.loc[G.index]
     if a.since:
         N, G = N.loc[a.since:], G.loc[a.since:]
+    if a.haircut < 0:
+        ap.error("the luck deduction must be nonnegative")
     if a.haircut:                                                      # the candidate's mean lowered by the luck line, in Sharpe units
         for X in (N, G):
             X[a.candidate] = X[a.candidate] - a.haircut * X[a.candidate].std() / np.sqrt(PPY)

@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 
 
 REPOSITORY = "nishantpatel9999/performance-atlas-dashboard"
-CHANNEL = "codex/performance-report"
+CHANNEL = "main"
 SKILL = ".agents/skills/performance-atlas-report/SKILL.md"
 API = f"https://api.github.com/repos/{REPOSITORY}"
 RAW = f"https://raw.githubusercontent.com/{REPOSITORY}"

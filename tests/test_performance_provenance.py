@@ -20,6 +20,9 @@ class AtlasVersionTests(unittest.TestCase):
         self.assertEqual(item["version"], "2026.11.22+0123456789ab")
         self.assertEqual(item["revision_utc"], REVISION_TIME)
         self.assertEqual(item["built_utc"], BUILD_TIME)
+        self.assertEqual(item["channel"], "main")
+        historical = {**item, "channel": "codex/performance-report"}
+        self.assertEqual(provenance.validate_stamp(historical), historical)
         newer = provenance.make_stamp("9" * 40, REVISION_TIME, built_utc=BUILD_TIME)
         self.assertNotEqual(newer["version"], item["version"])
         for revision, when in ((SHA[:12], REVISION_TIME), (SHA, "2026-11-22T09:10:01")):
@@ -56,7 +59,7 @@ class AtlasVersionTests(unittest.TestCase):
             def git(command, **kwargs):
                 op = command[3:]
                 output = {"status": dirty, "remote": "origin" if len(op) == 1 else origin,
-                          "for-each-ref": "refs/remotes/origin/codex/performance-report",
+                          "for-each-ref": "refs/remotes/origin/main",
                           "log": SHA + "\n" + REVISION_TIME}[op[0]]
                 return CompletedProcess(command, 0, output)
             with patch.object(provenance, "PACKAGE", package), patch("subprocess.run", side_effect=git):
