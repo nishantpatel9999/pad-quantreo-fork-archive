@@ -393,7 +393,7 @@
       {
         "role": "standalone report",
         "file": "report.html",
-        "sha256": "27d804ae23aaba63826aeaae121426c467c001c93abd941971f41fcd3cdd7810"
+        "sha256": "840fb02665a8928cad5f0fc5013f6646cdbbb165c53e42e734c63204f389b8dc"
       },
       {
         "role": "canonical embedded JSON",
@@ -417,13 +417,13 @@
       "schema": 1,
       "skill": "performance-atlas-report",
       "repository": "nishantpatel9999/performance-atlas-dashboard",
-      "channel": "codex/performance-report",
-      "version": "2026.11.28+4dfedc31ad76",
-      "revision": "4dfedc31ad76f751198ee32047f6aaf1d5c8990b",
-      "revision_utc": "2026-11-28T14:27:28Z",
-      "built_utc": "2026-11-28T14:27:28Z"
+      "channel": "main",
+      "version": "2026.11.28+cb8774995cc5",
+      "revision": "cb8774995cc56de217fa37facdf8c934c0018068",
+      "revision_utc": "2026-11-28T14:41:11Z",
+      "built_utc": "2026-11-28T14:41:11Z"
     },
-    "run_command": "SOURCE_DATE_EPOCH=1795876048 python atlas_release.py --revision 4dfedc31ad76f751198ee32047f6aaf1d5c8990b build --demo --output report.html\npython atlas_release.py --revision 4dfedc31ad76f751198ee32047f6aaf1d5c8990b evidence --html report.html --series multi-asset",
+    "run_command": "SOURCE_DATE_EPOCH=1795876871 python atlas_release.py --revision cb8774995cc56de217fa37facdf8c934c0018068 build --demo --output report.html\npython atlas_release.py --revision cb8774995cc56de217fa37facdf8c934c0018068 evidence --html report.html --series multi-asset",
     "command_directory": "Report directory with the standalone atlas_release.py launcher."
   },
   "robustness": {
